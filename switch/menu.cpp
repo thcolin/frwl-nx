@@ -168,9 +168,9 @@ void Build() {
     btn.label = "Buttons";
     btn.get = [](const Settings& s) { return uint32_t(s.buttons); };
     btn.set = [](Settings& s, uint32_t v) { s.buttons = Buttons(v); };
-    btn.choices = {{uint32_t(Buttons::Xbox), "Xbox layout", ""}, {uint32_t(Buttons::Switch), "Switch layout", ""}};
-    btn.help = "Xbox layout: by position, as on the Xbox's controller, so the game's A is the bottom button (the "
-               "Switch's B). Switch layout: by letter, so the game's A is the Switch's A, B is B, X is X and Y is Y.";
+    btn.choices = {{uint32_t(Buttons::Switch), "Switch layout", ""}, {uint32_t(Buttons::Xbox), "Xbox layout", ""}};
+    btn.help = "Switch layout: by letter, so the game's A is the Switch's A, B is B, X is X and Y is Y. Xbox layout: "
+               "by position, as on the Xbox's controller, so the game's A is the bottom button (the Switch's B).";
     g_items.push_back(btn);
 
     const char* above = "Above the console's own clock: more heat and battery use.";
@@ -294,8 +294,8 @@ void Build() {
     Item restore;
     restore.kind = Kind::Restore;
     restore.label = "Restore recommended settings";
-    restore.help = "480p, 4:3 with black sides, smooth upscaling, standard texture filtering, medium vibration, the Xbox "
-                   "button layout, the console's own clocks (no overclock), no counter, full volume, OpenGL on its "
+    restore.help = "480p, 4:3 with black sides, smooth upscaling, standard texture filtering, medium vibration, the "
+                   "Switch button layout, the console's own clocks (no overclock), no counter, full volume, OpenGL on its "
                    "own thread, the intros shown, missions as played, no start-up log.";
     g_items.push_back(restore);
 

@@ -87,7 +87,7 @@ void LoadSettings() {
             if (n == 2 || n == 4 || n == 8 || n == 16) s.anisotropy = uint32_t(n);
             else if (v == "off") s.anisotropy = 1;
         } else if (k == "buttons") {
-            s.buttons = v == "switch" ? Buttons::Switch : Buttons::Xbox;
+            s.buttons = v == "xbox" ? Buttons::Xbox : Buttons::Switch;
         } else if (k == "rumble") {
             s.rumble = v == "off" ? Rumble::Off : v == "low" ? Rumble::Low : v == "high" ? Rumble::High : Rumble::Medium;
         } else if (k == "cpu_clock") {
@@ -131,7 +131,7 @@ void SaveSettings() {
       << "anisotropic=" << (s.anisotropy > 1 ? std::to_string(s.anisotropy) + "x" : std::string("off"))
       << "   # texture filtering: off, 2x, 4x, 8x, 16x\n"
       << "rumble=" << RumbleKey(s.rumble) << "      # off, low, medium, high\n"
-      << "buttons=" << (s.buttons == Buttons::Switch ? "switch" : "xbox  ") << "      # xbox (by position, as the Xbox's), switch (by letter)\n"
+      << "buttons=" << (s.buttons == Buttons::Switch ? "switch" : "xbox  ") << "      # switch (by letter), xbox (by position, as the Xbox's)\n"
       << "cpu_clock=" << Mhz(s.cpu_hz) << "      # stock (the console's own, no overclock), auto, or MHz\n"
       << "gpu_clock=" << Mhz(s.gpu_hz) << "\n"
       << "memory_clock=" << Mhz(s.mem_hz) << "\n"

@@ -1,8 +1,8 @@
-// The Switch's controls as the console's controller on port 0. Face buttons go by position by default, as the game's
-// prompts show the Xbox letters: Xbox A (bottom) is the Switch's B, Xbox B (right) is A, Xbox X (left) is Y, Xbox Y
-// (top) is X. The debug menu's Buttons setting maps them by letter instead (Xbox A is the Switch's A). L and R are
-// the Xbox's white and black buttons, ZL and ZR the triggers, + is Start and - is Back. The debug menu's combination
-// (ZL + ZR + -) and the menu itself don't reach the game. The game's rumble goes to switch/rumble.
+// The Switch's controls as the console's controller on port 0. Face buttons go by letter by default, as the game's
+// prompts show them: Xbox A is the Switch's A. The debug menu's Buttons setting maps them by position instead: Xbox A
+// (bottom) is the Switch's B, Xbox B (right) is A, Xbox X (left) is Y, Xbox Y (top) is X. L and R are the Xbox's white
+// and black buttons, ZL and ZR the triggers, + is Start and - is Back. The debug menu's combination (ZL + ZR + -) and
+// the menu itself don't reach the game. The game's rumble goes to switch/rumble.
 #include <switch.h>
 
 #include <mutex>

@@ -9,8 +9,8 @@ enum class Counter { Off, Fps, Full };
 // the sides of the 4:3 picture: black, or the picture blurred
 enum class Screen { Black, Blur };
 enum class Rumble { Off, Low, Medium, High };
-// the face buttons: by position, as on the Xbox's controller (the game's A is the Switch's B, the bottom one), or by
-// letter, as printed on the Switch's (the game's A is the Switch's A)
+// the face buttons: by letter, as the game's prompts show them (the game's A is the Switch's A), or by position, as on
+// the Xbox's controller (the game's A is the Switch's B, the bottom one)
 enum class Buttons { Xbox, Switch };
 // what draws the game: OpenGL through Mesa, or the CPU. deko3d (the Switch's own graphics API, through gl/dk_gl.cpp)
 // does not work with this game: nothing chooses it
@@ -24,7 +24,7 @@ struct Settings {
     bool sharp = false;        // the picture and the movies enlarged with a sharper filter
     uint32_t anisotropy = 1;   // textures' anisotropic filtering: 1 none, 2, 4, 8, 16
     Rumble rumble = Rumble::Medium;
-    Buttons buttons = Buttons::Xbox;
+    Buttons buttons = Buttons::Switch;
     uint32_t cpu_hz = 0;       // 0 the system's own clock (no overclock until the player chooses one), kClockAuto
     uint32_t gpu_hz = 0;       // the port's choice for the game, else Hz
     uint32_t mem_hz = 0;
