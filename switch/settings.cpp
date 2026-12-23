@@ -113,6 +113,8 @@ void LoadSettings() {
             s.open_missions = On(v, false);
         } else if (k == "startup_log") {
             s.startup_log = On(v, false);
+        } else if (k == "profile") {
+            s.profile = On(v, false);
         }
     }
     g_now = g_start = s;
@@ -143,7 +145,8 @@ void SaveSettings() {
       << "render_thread=" << (s.render_thread ? "on" : "off") << "\n"
       << "skip_intros=" << (s.skip_intros ? "on" : "off") << "     # no logos nor legal screen at the start\n"
       << "open_missions=" << (s.open_missions ? "on" : "off") << "   # every mission can be chosen, for tests\n"
-      << "startup_log=" << (s.startup_log ? "on" : "off") << "     # the log on screen while the game starts\n";
+      << "startup_log=" << (s.startup_log ? "on" : "off") << "     # the log on screen while the game starts\n"
+      << "profile=" << (s.profile ? "on" : "off") << "         # samples of where the CPU's time goes, into logs/prof.bin, for tests\n";
     std::string text = o.str();
     std::string tmp = std::string(kFile) + ".new";
     FILE* f = std::fopen(tmp.c_str(), "wb");

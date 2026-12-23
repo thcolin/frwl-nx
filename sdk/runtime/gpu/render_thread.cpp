@@ -78,16 +78,49 @@ struct Range {
 size_t At(const State& s, const void* p) { return size_t(static_cast<const uint8_t*>(p) - reinterpret_cast<const uint8_t*>(&s)); }
 std::vector<Range> StateRanges() {
     static const State s;
+    auto simple = [&](uint32_t first, uint32_t end) { return Range{At(s, &s.simple) + first, end - first}; };
     return {
-        {At(s, &s.simple), At(s, &s.textures) - At(s, &s.simple)},
+        // the methods a renderer reads (state.h's kM...), 1 KB of the 8 there is room for
+        simple(kMPsAlphaInputs, kMDepthOffset + 4),
+        simple(kMPsConstant0, kMPsRgbInputs + 32),
+        simple(kMClearReport, kMPsCompareMode + 4),
+        simple(kMDepthClipControl, kMDepthClipControl + 4),
+        simple(kMPsFinalConstant0, kMPsInputTexture + 4),
+        {At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)},
         {At(s, &s.index_buffer), At(s, &s.vs) - At(s, &s.index_buffer)},
         {At(s, &s.vsc), At(s, &s.rt) - At(s, &s.vsc)},
         {At(s, &s.scissor_count), At(s, &s.transforms) - At(s, &s.scissor_count)},
         {At(s, &s.transforms[2]), 2 * sizeof(s.transforms[0])},
         {At(s, &s.transforms[16]), 4 * sizeof(s.transforms[0])},
         {At(s, &s.transforms[256]), sizeof(s.transforms[0])},
-        {At(s, &s.material), sizeof(State) - At(s, &s.material)},
+        {At(s, &s.material), At(s, &s.changed) - At(s, &s.material)},
     };
+}
+
+// State::changed's part for each 4 bytes of State
+std::vector<uint16_t> ChangeParts() {
+    static const State s;
+    std::vector<uint16_t> part(sizeof(State) / 4, kChangedOther);
+    auto mark = [&](const void* from, size_t bytes, uint32_t bit) {
+        std::fill_n(part.begin() + std::ptrdiff_t(At(s, from) / 4), bytes / 4, uint16_t(bit));
+    };
+    mark(&s.simple, sizeof s.simple, kChangedSimple);
+    mark(&s.simple[kMShadeMode >> 2], 4, kChangedOther);
+    mark(&s.simple[kMPsConstant0 >> 2], 32, kChangedPsConstants);
+    mark(&s.simple[kMPsConstant1 >> 2], 32, kChangedPsConstants);
+    mark(&s.simple[kMPsFinalConstant0 >> 2], 8, kChangedPsConstants);
+    mark(&s.psc, sizeof s.psc, kChangedPsConstants);
+    mark(&s.tss, sizeof s.tss, kChangedStages);
+    mark(&s.textures, sizeof s.textures, kChangedTextures);
+    mark(&s.palettes, sizeof s.palettes, kChangedTextures);
+    mark(&s.streams, sizeof s.streams, kChangedStreams);
+    mark(&s.index_buffer, 12, kChangedStreams);  // index_data, base_vertex
+    mark(&s.vsc, sizeof s.vsc, kChangedVsConstants);
+    mark(&s.transforms, sizeof s.transforms, kChangedTransforms);
+    mark(&s.material, sizeof s.material, kChangedLights);
+    mark(&s.lights, sizeof s.lights, kChangedLights);
+    mark(&s.light_enable, sizeof s.light_enable, kChangedLights);
+    return part;
 }
 
 // equal bytes, 16 at a time: most of the state is compared on every draw
@@ -476,14 +509,24 @@ private:
                 for (const uint8_t* p = data; p < data + c.size;) {
                     uint32_t head[2];
                     std::memcpy(head, p, 8);
+                    // the pieces are 64 bytes: only their 4 bytes that differ count as changed
+                    for (uint32_t i = 0; i < head[1]; i += 4) {
+                        uint32_t was, now;
+                        std::memcpy(&was, s + head[0] + i, 4);
+                        std::memcpy(&now, p + 8 + i, 4);
+                        if (was != now) state_.changed |= parts_[(head[0] + i) / 4];
+                    }
                     std::memcpy(s + head[0], p + 8, head[1]);
                     p += 8 + head[1];
                 }
-                if (c.vs >= 0) state_.vs = b.vs[size_t(c.vs)];
-                if (c.ps >= 0) state_.ps = b.ps[size_t(c.ps)];
+                if (c.vs >= 0) state_.vs = b.vs[size_t(c.vs)], state_.changed |= kChangedOther;
+                if (c.ps >= 0) state_.ps = b.ps[size_t(c.ps)], state_.changed |= kChangedOther;
                 break;
             }
-            case Op::Draw: inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr); break;
+            case Op::Draw:
+                inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr);
+                state_.changed = 0;
+                break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c); break;
             case Op::Present: inner_->Present(c.s1); break;
@@ -499,6 +542,7 @@ private:
 
     std::unique_ptr<Backend> inner_;
     std::vector<Range> ranges_;
+    const std::vector<uint16_t> parts_ = ChangeParts();
 
     // the title's thread
     struct HeaderCopy {

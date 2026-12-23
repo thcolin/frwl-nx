@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstring>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #include <dxgiformat.h>
 
@@ -229,7 +232,20 @@ bool Pretransformed(const State& s) {
 IndexBounds IndexRange(const uint8_t* ip, uint32_t count) {
     uint16_t lo16 = 0xFFFF;
     uint16_t hi16 = 0;
-    for (uint32_t i = 0; i < count; i++) {
+    uint32_t i = 0;
+#if defined(__aarch64__)
+    if (count >= 8) {
+        uint16x8_t lo = vdupq_n_u16(0xFFFF), hi = vdupq_n_u16(0);
+        for (; i + 8 <= count; i += 8) {
+            uint16x8_t v = vreinterpretq_u16_u8(vld1q_u8(ip + i * 2));
+            lo = vminq_u16(lo, v);
+            hi = vmaxq_u16(hi, v);
+        }
+        lo16 = vminvq_u16(lo);
+        hi16 = vmaxvq_u16(hi);
+    }
+#endif
+    for (; i < count; i++) {
         uint16_t v;
         std::memcpy(&v, ip + i * 2, 2);
         lo16 = std::min(lo16, v);
@@ -294,14 +310,11 @@ void GatherVertices(const State& s, const DrawRange& d, const uint8_t* data, uin
     }
 }
 
-// returns the buffer slot the stream got; skip: whole vertices of the element's offset, moved to the buffer's start
-int AddRawBuffer(const State& s, const VertexShader& layout, const VertexShader::Input& in, const DrawRange& d,
-                 bool dense, uint32_t skip, Assembled& out) {
+// skip: whole vertices of the element's offset, moved to the buffer's start
+void AddRawBuffer(const State& s, const Assembled::Kept::Slot& slot, const DrawRange& d, bool dense, Assembled& out) {
     using namespace kernel;
-    const auto& st = s.streams[size_t(in.stream)];
-    uint32_t stride = StrideOf(s, layout, in);
-    const uint8_t* data = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(st.vb + kResData)))) + skip;
-    int slot = int(out.buffer_count);
+    const uint32_t stride = slot.stride;
+    const uint8_t* data = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(s.streams[size_t(slot.stream)].vb + kResData)))) + slot.skip;
     if (dense) {
         out.buffers[out.buffer_count++] = {data + size_t(d.first_vertex) * stride, d.span * stride, stride};
     } else {
@@ -309,7 +322,6 @@ int AddRawBuffer(const State& s, const VertexShader& layout, const VertexShader:
         GatherVertices(s, d, data, stride, g);
         out.buffers[out.buffer_count++] = {g.data(), d.count * stride, stride};
     }
-    return slot;
 }
 
 // primitives the input assembler draws without a rebuilt index list
@@ -353,34 +365,57 @@ bool UseIndexList(Assembled& out) {
 constexpr uint64_t kDenseSpanPerVertex = 4;
 constexpr uint64_t kDenseSpanSlack = 1024;
 
-bool AssembleRaw(const State& s, const Inputs& inputs, const DrawRange& d, Assembled& out) {
-    bool dense = uint64_t(d.span) <= uint64_t(d.count) * kDenseSpanPerVertex + kDenseSpanSlack;
+// the registers' elements, decodes and buffers, into out and out.kept
+void LayOutRaw(const State& s, const Inputs& inputs, Assembled& out) {
     // a buffer per stream and whole vertices skipped: an element offset past the stride (a title placing a mesh in
     // a shared buffer that way, as the shadow volumes do) goes into the buffer's start, since the host's input
     // assembler takes element offsets up to 2047 bytes only (GL_MAX_VERTEX_ATTRIB_RELATIVE_OFFSET)
-    struct Slot {
-        int stream;
-        uint32_t skip;
-        int slot;
-    };
-    Slot slots[16];
-    int nslots = 0;
+    Assembled::Kept& kept = out.kept;
+    kept.slot_count = 0;
     for (int k = 0; k < inputs.nregs; k++) {
         int reg = inputs.regs[k];
         const auto& in = inputs.layout.inputs[size_t(reg)];
         uint32_t stride = StrideOf(s, inputs.layout, in);
         uint32_t skip = in.offset / stride * stride;
         int slot = -1;
-        for (int i = 0; i < nslots; i++)
-            if (slots[i].stream == in.stream && slots[i].skip == skip) slot = slots[i].slot;
+        for (int i = 0; i < kept.slot_count; i++)
+            if (kept.slots[i].stream == in.stream && kept.slots[i].skip == skip) slot = i;
         if (slot < 0) {
-            slot = AddRawBuffer(s, inputs.layout, in, d, dense, skip, out);
-            slots[nslots++] = {in.stream, skip, slot};
+            slot = kept.slot_count++;
+            kept.slots[slot] = {in.stream, skip, stride};
         }
         HostElement he = HostFormat(in.type);
         out.elements[size_t(reg)] = {he.format, uint8_t(slot), uint16_t(in.offset - skip)};
         out.decode |= uint64_t(he.decode) << (reg * 4);
     }
+    kept.handle = s.vs_handle;
+    kept.vs = s.vs;
+    kept.regs = out.regs;
+    kept.decode = out.decode;
+    kept.stream_count = 0;
+    uint32_t seen = 0;
+    for (const auto& in : inputs.layout.inputs) {
+        if (in.stream < 0 || ((seen >> in.stream) & 1)) continue;
+        seen |= 1u << in.stream;
+        const auto& st = s.streams[size_t(in.stream)];
+        kept.streams[kept.stream_count++] = {uint8_t(in.stream), st.vb != 0, st.stride};
+    }
+    kept.valid = true;
+}
+
+bool SameLayout(const State& s, const Assembled::Kept& kept) {
+    if (!kept.valid || kept.handle != s.vs_handle || kept.vs.get() != s.vs.get()) return false;
+    for (int i = 0; i < kept.stream_count; i++) {
+        const auto& was = kept.streams[i];
+        const auto& now = s.streams[was.stream];
+        if ((now.vb != 0) != was.bound || now.stride != was.stride) return false;
+    }
+    return true;
+}
+
+bool AssembleRaw(const State& s, const DrawRange& d, Assembled& out) {
+    bool dense = uint64_t(d.span) <= uint64_t(d.count) * kDenseSpanPerVertex + kDenseSpanSlack;
+    for (int i = 0; i < out.kept.slot_count; i++) AddRawBuffer(s, out.kept.slots[i], d, dense, out);
     out.vertex_count = dense ? d.span : d.count;
     if (NativePrimitive(d.prim)) return DrawNative(d, dense, out);
     auto local = [&](uint32_t i) { return dense ? DrawVertex(s, d, i) - d.first_vertex : i; };
@@ -396,6 +431,7 @@ constexpr uint64_t kRangedSpanSlack = 64;
 bool AssembleConverted(const State& s, const Inputs& inputs, const DrawRange& d, Assembled& out) {
     using namespace kernel;
     int nregs = inputs.nregs;
+    out.kept.valid = false;  // its elements are written over
     std::vector<uint32_t> seq(d.count);
     for (uint32_t i = 0; i < d.count; i++) seq[i] = DrawVertex(s, d, i);
     bool ranged = uint64_t(d.span) <= uint64_t(d.count) * kRangedSpanPerVertex + kRangedSpanSlack;
@@ -463,10 +499,8 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     ResetAssembled(out);
     if (!count || prim < 1 || prim > 10) return false;
 
-    VertexShader fvf_layout;
-    const VertexShader* layout = PickLayout(s, fvf_layout);
     out.pretransformed = Pretransformed(s);
-    if (!layout) return false;
+    if ((s.vs_handle & 1) && !s.vs) return false;
 
     // the vertex range the draw reads
     IndexBounds bounds = {0, count - 1};
@@ -480,14 +514,24 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     d.first_vertex = ip ? bounds.first + s.base_vertex : start;
     d.span = bounds.last - bounds.first + 1;
 
+    if (raw_ok && SameLayout(s, out.kept)) {
+        out.regs = out.kept.regs;
+        out.decode = out.kept.decode;
+        return AssembleRaw(s, d, out);
+    }
+
+    VertexShader fvf_layout;
+    const VertexShader* layout = PickLayout(s, fvf_layout);
     int regs[16];
     int nregs = CollectRegs(s, *layout, regs, out);
     if (!nregs) return false;
     Inputs inputs = {*layout, regs, nregs};
 
     // the guest's own vertices when the input assembler can read every element of them
-    bool raw = raw_ok && RawReadable(s, inputs);
-    if (raw) return AssembleRaw(s, inputs, d, out);
+    if (raw_ok && RawReadable(s, inputs)) {
+        LayOutRaw(s, inputs, out);
+        return AssembleRaw(s, d, out);
+    }
     return AssembleConverted(s, inputs, d, out);
 }
 

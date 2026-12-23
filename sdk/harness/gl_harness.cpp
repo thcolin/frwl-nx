@@ -5,8 +5,9 @@
 // GLCAP=N: every Nth frame's screen saved as cap/gl_<frame>.tga (the 4:3 picture, 960x720, or the whole screen
 // with sides); GLCAP_AT="f f ...": those
 // frames too. GLREC="from to": the screen's 4:3 picture of those frames into cap/rec.mp4 at 60 frames a second
-// (through ffmpeg; with TIMESCALE each frame shows for its blanks, a 30th of a second of the game at this game's pace). Built with -DXBE_GL_HARNESS and
-// gl/*.cpp, linked with -lEGL.
+// (through ffmpeg; with TIMESCALE each frame shows for its blanks, a 30th of a second of the game at this game's pace). GLCOUNT=1: the OpenGL calls
+// a frame, by function (gl_count.h). Built with -DXBE_GL_HARNESS and gl/*.cpp, linked with -lEGL; with -DXBE_GL_TWIN too, two
+// renderers compared (gl_twin.h).
 #ifdef XBE_GL_HARNESS
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -26,9 +28,14 @@
 #include "gl/gl_api.h"
 #include "gl/gl_backend.h"
 #include "gpu/backend.h"
+#include "gpu/shaders.h"
+#include "gl_count.h"
 #include "harness.h"
 #include "kernel/kernel.h"
 #include "reference_renderer.h"
+#ifdef XBE_GL_TWIN
+#include "gl_twin.h"
+#endif
 
 namespace harness {
 
@@ -38,11 +45,31 @@ constexpr uint32_t kScreenW = 1280, kScreenH = 720;
 
 class EglHost final : public glr::Host {
 public:
+    // shown false: the other renderer of a twin run, its frames neither paced nor saved, its programs not listed
+    explicit EglHost(bool shown = true) : own_(shown) {}
     bool MakeCurrent() override {
         if (ctx_ != EGL_NO_CONTEXT) return eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx_);
         setenv("ST_DEBUG", "precompile", 0);  // as the Switch build: programs made when linked
         auto get_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
-        if (get_display) dpy_ = get_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+        if (get_display && own_) dpy_ = get_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+        // The other renderer of a twin run is drawn from another thread. Two contexts of one display share llvmpipe's
+        // screen, where each looks through the draws the other is adding with nothing to stop it (llvmpipe_flush_resource,
+        // Mesa 22.3.6), and crashes: this one gets a display of its own, on the software device.
+        if (get_display && !own_) {
+            auto devices = reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(eglGetProcAddress("eglQueryDevicesEXT"));
+            auto extensions = reinterpret_cast<PFNEGLQUERYDEVICESTRINGEXTPROC>(eglGetProcAddress("eglQueryDeviceStringEXT"));
+            EGLDeviceEXT all[8];
+            EGLint count = 0;
+            if (devices && extensions && devices(8, all, &count))
+                for (EGLint i = 0; i < count && !dpy_; i++) {
+                    const char* e = extensions(all[i], EGL_EXTENSIONS);
+                    if (e && std::strstr(e, "EGL_MESA_device_software")) dpy_ = get_display(EGL_PLATFORM_DEVICE_EXT, all[i], nullptr);
+                }
+            if (!dpy_) {
+                LOGE("gl harness: no display of its own for the other renderer");
+                return false;
+            }
+        }
         if (!dpy_) dpy_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (!dpy_ || !eglInitialize(dpy_, nullptr, nullptr)) {
             LOGE("gl harness: no EGL display");
@@ -65,6 +92,7 @@ public:
             LOGE("gl harness: %s missing", missing);
             return false;
         }
+        if (count_) glcount::Install();
         // the screen: a framebuffer object the size of the Switch's
         glGenTextures(1, &screen_tex_);
         glBindTexture(GL_TEXTURE_2D, screen_tex_);
@@ -89,7 +117,7 @@ public:
     uint32_t ScreenFramebuffer() override { return screen_; }
     void SetSwapInterval(uint32_t blanks) override { blanks_ = blanks; }
     // NOCACHE=1: no shader list, every program built in play as on a first run
-    std::string CachePath() override { return Env("NOCACHE") ? std::string() : (app::ExeDir() / "shaders.cache").string(); }
+    std::string CachePath() override { return Env("NOCACHE") || !own_ ? std::string() : (app::ExeDir() / "shaders.cache").string(); }
     void ScreenSize(uint32_t& w, uint32_t& h) override {
         w = kScreenW;
         h = kScreenH;
@@ -112,6 +140,7 @@ public:
         x0 = (kScreenW - w) / 2;
     }
     void Presented(uint32_t drawn) override {
+        if (!own_) return;
         frames_++;
         g_frames = frames_;
         if (drawn && !shown_) {
@@ -157,6 +186,10 @@ public:
     }
     void Swap() override {
         glFlush();
+        if (!own_) return;
+#ifndef XBE_GL_TWIN
+        if (count_) glcount::Frame("renderer");
+#endif
         // the Switch's pace: a frame every `blanks_` 60ths of a second of the guest's clock at most
         auto due = last_ + std::chrono::nanoseconds(kernel::HostNsFor(16666667 * int64_t(blanks_)));
         auto now = std::chrono::steady_clock::now();
@@ -220,6 +253,12 @@ private:
         std::fclose(f);
     }
 
+    const bool own_;
+#ifdef XBE_GL_TWIN
+    const bool count_ = true;
+#else
+    const bool count_ = Env("GLCOUNT") != 0;
+#endif
     EGLDisplay dpy_ = EGL_NO_DISPLAY;
     EGLContext ctx_ = EGL_NO_CONTEXT;
     GLuint screen_ = 0, screen_tex_ = 0;
@@ -302,6 +341,10 @@ std::unique_ptr<gpu::Backend> CreateGlBackend() {
     static EglHost host;
     std::filesystem::create_directories(app::ExeDir() / "cap");
     auto gl = glr::CreateBackend(&host);
+#ifdef XBE_GL_TWIN
+    static EglHost other(false);
+    return std::make_unique<TwinBackend>(std::move(gl), CreateOldBackend(&other));
+#endif
     if (std::getenv("REFAT")) return std::make_unique<DualBackend>(std::move(gl));
     return gl;
 }

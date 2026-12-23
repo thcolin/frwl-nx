@@ -45,6 +45,8 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]);
 std::string VertexProgramHlsl(const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode = 0);
 // the program reads c-37, the viewport offset that carries the XDK's half pixel screen space offset
 bool ReadsViewportOffset(const std::vector<uint32_t>& program);
+// fills what VertexShader keeps about its program: reads_offset, first_constant, last_constant
+void ScanProgram(VertexShader& vs);
 // fixed function vertex state a shader is built for
 struct FixedKey {
     uint32_t light = 0;    // bit 0 lighting, 1 specular, 2 local viewer, 3 normalize, then D3DMCS 2 bits each from bit 8:

@@ -127,6 +127,7 @@ void Spawn(std::function<void()> fn) {
 
 // a host thread's name, for debuggers; on the Switch the port's own busy threads also get a core of their own
 void NameHostThread(const char* name) {
+    if (g_thread_named) g_thread_named(name);
 #ifdef _WIN32
     wchar_t w[64];
     size_t i = 0;

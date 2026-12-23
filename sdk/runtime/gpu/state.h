@@ -132,6 +132,10 @@ struct VertexShader {
     std::vector<uint32_t> program;  // 4 dwords per instruction
     uint32_t program_type = 0;      // 0x2078 vertex, 0x7378 state, 0x7778 read/write
     uint64_t hash = 0;
+    // what a renderer found in the program, kept here for the next draws: the constants it reads (first past last: none)
+    // and whether it reads c-37 (ReadsViewportOffset)
+    bool scanned = false, reads_offset = false;
+    uint8_t first_constant = 1, last_constant = 0;
     // stream layout parsed from the declaration: register -> stream, offset, type
     struct Input {
         int stream = -1;
@@ -156,6 +160,19 @@ struct Viewport {
 struct Surface {
     uint32_t header = 0;  // guest D3DSurface
     uint32_t data = 0, format = 0, size = 0;
+};
+
+// Parts of State a draw may find changed since the draw before (State::changed)
+enum : uint32_t {
+    kChangedVsConstants = 1,    // vsc
+    kChangedTransforms = 2,     // transforms
+    kChangedLights = 4,         // material, lights, light_enable
+    kChangedStreams = 8,        // streams, index_buffer, index_data, base_vertex
+    kChangedPsConstants = 16,   // psc, and the combiners' constants in simple
+    kChangedTextures = 32,      // textures, palettes
+    kChangedStages = 64,        // tss
+    kChangedSimple = 128,       // the rest of simple, without the shade mode
+    kChangedOther = 256,        // everything else
 };
 
 struct State {
@@ -191,6 +208,9 @@ struct State {
     // c-38 and c-37 to match, so the viewport, scissors and clear rects it is given stay in the surface's pixels; a title
     // draws a pass at half the pixels with every sample tested that way
     uint32_t aa_x = 1, aa_y = 1;
+    // the parts that may differ from the last draw's, kept by the render thread, which is sent the changes only;
+    // without it, everything at every draw
+    uint32_t changed = ~0u;
 };
 
 // the viewport's scale and offset, as D3D_GetViewportOffsetAndScale computes them for c-38 and c-37

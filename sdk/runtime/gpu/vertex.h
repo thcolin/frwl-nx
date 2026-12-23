@@ -50,6 +50,29 @@ struct Assembled {
     uint32_t draw_count = 0;
     int32_t base_vertex = 0;
     std::array<std::vector<uint8_t>, 16> gathered;  // raw vertices copied in draw order when the indices are sparse
+
+    // What Assemble worked out for the last draw read raw, used again while the declaration, the streams bound and their
+    // strides are the same: regs, decode, elements (above, left as they are) and the buffers' streams.
+    struct Kept {
+        bool valid = false;
+        uint32_t handle = 0;
+        std::shared_ptr<VertexShader> vs;  // held, so that no other is made at its address
+        uint16_t regs = 0;
+        uint64_t decode = 0;
+        // the streams the declaration reads, bound or not
+        struct Stream {
+            uint8_t stream;
+            bool bound;
+            uint32_t stride;
+        } streams[16];
+        int stream_count = 0;
+        // a buffer: a stream, and the bytes of the whole vertices skipped
+        struct Slot {
+            int stream;
+            uint32_t skip, stride;
+        } slots[16];
+        int slot_count = 0;
+    } kept;
 };
 
 // the FVF bits translated to the register layout the XDK's declarations use
