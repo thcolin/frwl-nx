@@ -78,8 +78,15 @@ struct Range {
 size_t At(const State& s, const void* p) { return size_t(static_cast<const uint8_t*>(p) - reinterpret_cast<const uint8_t*>(&s)); }
 std::vector<Range> StateRanges() {
     static const State s;
+    auto simple = [&](uint32_t first, uint32_t end) { return Range{At(s, &s.simple) + first, end - first}; };
     return {
-        {At(s, &s.simple), At(s, &s.textures) - At(s, &s.simple)},
+        // the methods a renderer reads (state.h's kM...), 1 KB of the 8 there is room for
+        simple(kMPsAlphaInputs, kMDepthOffset + 4),
+        simple(kMPsConstant0, kMPsRgbInputs + 32),
+        simple(kMClearReport, kMPsCompareMode + 4),
+        simple(kMDepthClipControl, kMDepthClipControl + 4),
+        simple(kMPsFinalConstant0, kMPsInputTexture + 4),
+        {At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)},
         {At(s, &s.index_buffer), At(s, &s.vs) - At(s, &s.index_buffer)},
         {At(s, &s.vsc), At(s, &s.rt) - At(s, &s.vsc)},
         {At(s, &s.scissor_count), At(s, &s.transforms) - At(s, &s.scissor_count)},

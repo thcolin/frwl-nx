@@ -544,23 +544,27 @@ struct StateCache {
     GLint active;
     GLuint tex[4][3];  // per unit: 2D, cube, 3D
     GLuint sampler[4];
-    // the input registers' layout: registers, decodes and the elements of those registers
-    struct Layout {
-        uint16_t regs;
-        uint64_t decode;
-        VertexElement el[16];
-    } layout;
-    // the first buffer binding, which stays where it is while draws read vertices of one size (DrawGeometry)
-    GLuint vbuf;
-    GLintptr vbuf_at;
-    GLsizei vbuf_stride;
-    GLuint ibuf;
+    GLuint vao;
     GLuint ubo_buf[2];
     GLintptr ubo_at[2];
     GLsizeiptr ubo_size[2];
 
     StateCache() { Forget(); }
     void Forget() { std::memset(static_cast<void*>(this), 0xFF, sizeof(*this)); }
+};
+
+// A vertex array object for every layout of the input registers: their decodes, their elements. Its first buffer
+// binding stays where it is while draws read vertices of one size (DrawGeometry).
+struct VertexLayout {
+    struct Key {
+        uint16_t regs;
+        uint64_t decode;
+        VertexElement el[16];
+    } key;
+    GLuint vao = 0;
+    GLuint vbuf = 0, ibuf = 0;
+    GLintptr vbuf_at = 0;
+    GLsizei vbuf_stride = 0;
 };
 
 // D3D's vertex formats, as the SDK's assembler names them in DXGI terms, in GL's attribute terms. 3 component
@@ -936,6 +940,7 @@ private:
     void FillConstants(const State& s, const DrawShaders& sh, const DrawTextures& st);
     void UploadConstants(const State& s, const DrawShaders& sh);
     void RingsMade();
+    VertexLayout& Layout(const Assembled& a);
     void DrawGeometry(const Assembled& a);
     void FullScreen(GLuint program);
     void Blit(GLuint tex, float gamma, bool alpha, bool flip);
@@ -1068,6 +1073,8 @@ private:
     uint16_t keyed_regs_ = 0;
     uint64_t keyed_decode_ = 0;
     int8_t state_triangles_ = -1;      // ApplyState's topology
+    std::unordered_map<uint64_t, VertexLayout> layouts_;  // by their key's hash
+    VertexLayout* layout_now_ = nullptr;
     GLuint vao_ = 0, white_ = 0, white_cube_ = 0, white_3d_ = 0, shadow_white_ = 0, lut_ = 0;
     GLuint blit_ = 0, depth_copy_ = 0, depth_colour_ = 0;
     GLuint DepthAsColour(Target& t);
@@ -1829,8 +1836,10 @@ void GlBackend::FillConstants(const State& s, const DrawShaders& sh, const DrawT
         for (int i = 0; i < 4; i++) {
             TextureDesc d;
             bool described = s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d);
-            c.texsize[i][0] = described ? float(d.width) : 0.0f;
-            c.texsize[i][1] = described ? float(d.height) : 0.0f;
+            // read for linear textures only, their coordinates being in texels: left out for the others, whose sizes
+            // would make other constants of the same ones
+            c.texsize[i][0] = described && st.info[i].rect ? float(d.width) : 0.0f;
+            c.texsize[i][1] = described && st.info[i].rect ? float(d.height) : 0.0f;
             // the XDK's screen space offset puts the console's positions half a pixel right and down of the host's,
             // unless a program writes them without c-37: render target reads move back that far
             c.rtshift[i] = st.rt[i] && (!sh.prog || s.vs->reads_offset) ? -0.5f : 0.0f;
@@ -1842,10 +1851,10 @@ void GlBackend::FillConstants(const State& s, const DrawShaders& sh, const DrawT
             c.bumpl[i][0] = Bits(t[kTssBumpEnvLScale]);
             c.bumpl[i][1] = Bits(t[kTssBumpEnvLOffset]);
             // kTexWide: n x n taps over a box kGlowBoxTexels console texels across (d3d12.cpp's FillTexelConstants)
-            if ((st.info[i].flags & kTexWide) && c.texsize[i][0] > 0 && c.texsize[i][1] > 0) {
+            if ((st.info[i].flags & kTexWide) && described && d.width && d.height) {
                 float n = std::ceil(kGlowBoxTexels * std::max(st.wide[i][0], st.wide[i][1]) * 0.5f);
-                c.spread[i][0] = kGlowBoxTexels / (n * c.texsize[i][0]);
-                c.spread[i][1] = kGlowBoxTexels / (n * c.texsize[i][1]);
+                c.spread[i][0] = kGlowBoxTexels / (n * float(d.width));
+                c.spread[i][1] = kGlowBoxTexels / (n * float(d.height));
                 c.spread[i][2] = n;
             }
         }
@@ -1913,7 +1922,40 @@ void GlBackend::RingsMade() {
     uint32_t made = vertices_.made + indices_.made + uniforms_.made;
     if (made == rings_made_) return;
     rings_made_ = made;
-    cache_.vbuf = cache_.ibuf = cache_.ubo_buf[0] = cache_.ubo_buf[1] = kUnknown;
+    cache_.ubo_buf[0] = cache_.ubo_buf[1] = kUnknown;
+    for (auto& [hash, l] : layouts_) l.vbuf = l.ibuf = 0;
+}
+
+// the vertex array object of the draw's layout, made at its first draw
+VertexLayout& GlBackend::Layout(const Assembled& a) {
+    VertexLayout::Key key;
+    std::memset(static_cast<void*>(&key), 0, sizeof key);  // padding too: compared bytewise
+    key.regs = a.regs;
+    key.decode = a.decode;
+    for (int r = 0; r < 16; r++)
+        if ((a.regs >> r) & 1) key.el[r] = a.elements[size_t(r)];
+    if (layout_now_ && !std::memcmp(&layout_now_->key, &key, sizeof key)) return *layout_now_;
+    uint64_t hash = Hash(&key, sizeof key);
+    while (layouts_.count(hash) && std::memcmp(&layouts_[hash].key, &key, sizeof key)) hash++;
+    VertexLayout& l = layouts_[hash];
+    layout_now_ = &l;
+    if (l.vao) return l;
+    std::memcpy(static_cast<void*>(&l.key), &key, sizeof key);
+    glGenVertexArrays(1, &l.vao);
+    glBindVertexArray(l.vao);
+    cache_.vao = l.vao;
+    for (int r = 0; r < 16; r++) {
+        if (!((a.regs >> r) & 1)) continue;
+        const VertexElement& e = key.el[r];
+        AttribFormat f = GlFormat(e.format, uint32_t(a.decode >> (r * 4)) & 15);
+        glEnableVertexAttribArray(GLuint(r));
+        if (f.integer)
+            glVertexAttribIFormat(GLuint(r), f.size, f.type, e.offset);
+        else
+            glVertexAttribFormat(GLuint(r), f.size, f.type, f.normalized, e.offset);
+        glVertexAttribBinding(GLuint(r), e.buffer);
+    }
+    return l;
 }
 
 void GlBackend::DrawGeometry(const Assembled& a) {
@@ -1921,7 +1963,11 @@ void GlBackend::DrawGeometry(const Assembled& a) {
     // the vertices: the title's own bytes, or the CPU's float4 copy when the input assembler cannot read them
     for (uint32_t b = 0; b < a.buffer_count; b++)
         if (!a.buffers[b].src || !a.buffers[b].bytes || !a.buffers[b].stride) return;
-    StateCache& c = cache_;
+    VertexLayout& l = Layout(a);
+    if (Changed(cache_.vao, l.vao)) {
+        glBindVertexArray(l.vao);
+        perf_.b_layout++;
+    }
     // Vertices of one buffer go to a multiple of their size, and the draw names the first one by its number from the
     // ring's start: the buffer binding stays the same while the vertices are of one size, and Mesa has no vertex
     // arrays to check again.
@@ -1937,38 +1983,13 @@ void GlBackend::DrawGeometry(const Assembled& a) {
         }
         RingsMade();
         if (b == 0) {
-            if (c.vbuf == vertices_.buf && c.vbuf_at == GLintptr(at) && c.vbuf_stride == GLsizei(vb.stride)) continue;
-            c.vbuf = vertices_.buf;
-            c.vbuf_at = GLintptr(at);
-            c.vbuf_stride = GLsizei(vb.stride);
+            if (l.vbuf == vertices_.buf && l.vbuf_at == GLintptr(at) && l.vbuf_stride == GLsizei(vb.stride)) continue;
+            l.vbuf = vertices_.buf;
+            l.vbuf_at = GLintptr(at);
+            l.vbuf_stride = GLsizei(vb.stride);
         }
         glBindVertexBuffer(GLuint(b), vertices_.buf, GLintptr(at), GLsizei(vb.stride));
         perf_.b_vertex++;
-    }
-    // the registers' layout stays while it is the same
-    StateCache::Layout lay;
-    std::memset(&lay, 0, sizeof lay);  // padding too: compared bytewise
-    lay.regs = a.regs;
-    lay.decode = a.decode;
-    for (int r = 0; r < 16; r++)
-        if ((a.regs >> r) & 1) lay.el[r] = a.elements[size_t(r)];
-    if (std::memcmp(&lay, &c.layout, sizeof lay)) {
-        for (int r = 0; r < 16; r++) {
-            if ((a.regs >> r) & 1) {
-                const VertexElement& e = lay.el[r];
-                AttribFormat f = GlFormat(e.format, uint32_t(a.decode >> (r * 4)) & 15);
-                glEnableVertexAttribArray(GLuint(r));
-                if (f.integer)
-                    glVertexAttribIFormat(GLuint(r), f.size, f.type, e.offset);
-                else
-                    glVertexAttribFormat(GLuint(r), f.size, f.type, f.normalized, e.offset);
-                glVertexAttribBinding(GLuint(r), e.buffer);
-            } else {
-                glDisableVertexAttribArray(GLuint(r));
-            }
-        }
-        std::memcpy(&c.layout, &lay, sizeof lay);
-        perf_.b_layout++;
     }
     GLenum mode = a.topology == Topology::Points ? GL_POINTS
                   : a.topology == Topology::Lines ? (a.strip ? GL_LINE_STRIP : GL_LINES)
@@ -1978,7 +1999,7 @@ void GlBackend::DrawGeometry(const Assembled& a) {
         size_t iat = indices_.Put(a.index_src, ibytes, 4);
         perf_.index_bytes += ibytes;
         RingsMade();
-        if (Changed(c.ibuf, indices_.buf)) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_.buf);
+        if (Changed(l.ibuf, indices_.buf)) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_.buf);
         GLenum type = a.index16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
         if (a.base_vertex + first)
             glDrawElementsBaseVertex(mode, GLsizei(a.index_count), type, reinterpret_cast<const void*>(iat), a.base_vertex + first);
@@ -2417,7 +2438,7 @@ void GlBackend::Sync(uint32_t data, uint32_t) {
 void GlBackend::FullScreen(GLuint program) {
     Forget();
     glUseProgram(program);
-    for (int r = 0; r < 16; r++) glDisableVertexAttribArray(GLuint(r));
+    glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
