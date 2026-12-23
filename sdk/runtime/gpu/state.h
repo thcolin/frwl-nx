@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -190,5 +191,15 @@ struct State {
     // much smaller than the surface; a title draws a pass at half the pixels with every sample tested that way
     uint32_t aa_x = 1, aa_y = 1;
 };
+
+// the viewport's scale and offset, as D3D_GetViewportOffsetAndScale computes them for c-38 and c-37
+inline void ViewportConstants(const State& s, float* scale, float* offset) {
+    const Viewport& v = s.viewport;
+    float hw = v.w * 0.5f, hh = v.h * 0.5f;
+    const float sc[4] = {hw, -hh, (v.max_z - v.min_z) * s.zscale, 0};
+    const float of[4] = {v.x + s.ss_offset_x + hw, v.y + s.ss_offset_y + hh, v.min_z * s.zscale, 0};
+    std::copy(sc, sc + 4, scale);
+    std::copy(of, of + 4, offset);
+}
 
 }  // namespace gpu

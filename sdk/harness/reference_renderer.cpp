@@ -835,12 +835,14 @@ bool ShadeStages(const Material& m, const Fragment& f, Vec& out) {
         if (m.info[i].kind == kTexCube) {
             tex = u0.SampleDir(f.tc[i][0], f.tc[i][1], f.tc[i][2]);
         } else if (m.info[i].kind) {
-            float u = f.tc[i][0], v = f.tc[i][1];
+            const Vec& q = f.tc[i];
+            bool shadow = m.info[i].shadow != 0;
+            float w = shadow || (m.key.proj >> i & 1) ? q[3] : 1, u = q[0] / w, v = q[1] / w;
             if (m.info[i].rect && u0.img) {
                 u /= u0.img->w;
                 v /= u0.img->h;
             }
-            tex = u0.Sample(0, u, v);
+            tex = shadow ? Combiners{m, f}.Shadow(i, u, v, q[2] / w, true) : u0.Sample(0, u, v);
         } else {
             tex = V(1, 1, 1, 1);
         }
@@ -1289,7 +1291,7 @@ void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const u
             if (as.pretransformed) {
                 o.pos = V(q[0], q[1], q[2] * s.zscale, q[3] == 0 ? 1 : 1 / q[3]);
             } else {
-                // world, view, projection, then the viewport, as the D3D12 path builds it
+                // world, view, projection, summed as the title's own multiply and programs do
                 auto mul = [](const float* x, const float* y, float* r) {
                     for (int i = 0; i < 4; i++)
                         for (int j = 0; j < 4; j++)
@@ -1299,10 +1301,11 @@ void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const u
                 mul(s.transforms[256].data(), s.transforms[2].data(), wv);
                 mul(wv, s.transforms[3].data(), wvp);
                 for (int j = 0; j < 4; j++) cp[j] = q[0] * wvp[j] + q[1] * wvp[4 + j] + q[2] * wvp[8 + j] + wvp[12 + j];
-                float w = MagClamp(cp[3]);
-                const Viewport& v = s.viewport;
-                o.pos = V(v.x + (cp[0] / w + 1) * 0.5f * v.w, v.y + (1 - cp[1] / w) * 0.5f * v.h,
-                          (v.min_z + cp[2] / w * (v.max_z - v.min_z)) * s.zscale, w);
+                // to the screen as the library's program epilogue does, for the same depth
+                float scale[4], offset[4], rw = MagClamp(1.0f / cp[3]);
+                ViewportConstants(s, scale, offset);
+                for (int j = 0; j < 3; j++) o.pos[j] = cp[j] * scale[j] * rw + offset[j];
+                o.pos[3] = MagClamp(cp[3]);
             }
             o.attr[kD0] = vp.in[3];
             o.attr[kD1] = slot[4] >= 0 ? vp.in[4] : Vec{};

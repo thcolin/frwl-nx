@@ -323,6 +323,8 @@ void FillCombinerConstants(const State& s, DrawConstants& c) {
     Color(s.rs[kRsTextureFactor], c.tfactor);
 }
 
+// sums left to right as the title's own multiply 0x3FE670 does: a program given the title's product and the fixed
+// function given this one place a vertex on the same depth
 void MatMul(const float* x, const float* y, float* o) {
     for (int r = 0; r < 4; r++)
         for (int col = 0; col < 4; col++)
@@ -344,17 +346,11 @@ void InverseTranspose3x3(const float* wv, float* n) {
         }
 }
 
-void FillTransformConstants(const State& s, uint32_t gw, uint32_t gh, DrawConstants& c) {
-    float wv[16], wvp[16];
+void FillTransformConstants(const State& s, DrawConstants& c) {
+    float wv[16];
     MatMul(s.transforms[256].data(), s.transforms[2].data(), wv);
-    MatMul(wv, s.transforms[3].data(), wvp);
-    const auto& v = s.viewport;
-    float sx = float(v.w) / gw, sy = float(v.h) / gh;
-    float ox = (2.0f * v.x + v.w) / gw - 1, oy = 1 - (2.0f * v.y + v.h) / gh;
-    float vpm[16] = {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, v.max_z - v.min_z, 0, ox, oy, v.min_z, 1};
-    float full[16];
-    MatMul(wvp, vpm, full);
-    Transpose(full, c.wvp);
+    MatMul(wv, s.transforms[3].data(), c.wvp);
+    ViewportConstants(s, c.vp_scale, c.vp_offset);
     Transpose(wv, c.wv);
     float n[16] = {};
     InverseTranspose3x3(wv, n);
@@ -1689,7 +1685,7 @@ void GlBackend::UploadConstants(const State& s, const DrawShaders& sh, const Dra
     c.ext[0] = float(bt.w) / float(bt.gw);
     c.ext[1] = float(bt.h) / float(bt.gh);
     if (sh.fixed_transform) {
-        FillTransformConstants(s, gw, gh, c);
+        FillTransformConstants(s, c);
         FillLightConstants(s, sh.fk, c);
     }
     if (raw_probe_) c.misc[1] = 7.0f;  // GLPROBE_RAW: no alpha test

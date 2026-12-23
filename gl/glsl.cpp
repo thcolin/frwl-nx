@@ -45,7 +45,7 @@ layout(std140, binding = 1) uniform DC {
     vec4 texsize[4];
     vec4 bumpmat[4];
     vec4 bumplum[4];
-    mat4 wvp;
+    mat4 wvp;  // its columns are Direct3D's rows
     vec4 ext;
     vec4 spread[4];
     mat4 wv;
@@ -55,6 +55,8 @@ layout(std140, binding = 1) uniform DC {
     vec4 amb;
     vec4 lt[56];
     vec4 rtshift;
+    vec4 vpscale;
+    vec4 vpoffset;
 };
 float saturate(float v) { return clamp(v, 0.0, 1.0); }
 vec2 saturate(vec2 v) { return clamp(v, 0.0, 1.0); }
@@ -637,7 +639,12 @@ std::string FixedVertex(uint16_t regs, uint64_t decode, bool pretransformed, con
         s += "    oPos = vec4(rhw.xy, rhw.z / surf.z, w);\n";
     } else {
         s += "    vec4 ip = vec4(" + v(0, "vec4(0.0, 0.0, 0.0, 1.0)") + ".xyz, 1.0);\n";
-        s += "    precise vec4 cp = ip * wvp;\n";
+        // in a program's steps: the title's shadow programs redraw the fixed function world with LESSEQUAL and no depth
+        // write, and the console's one transform unit puts both on the same depth
+        s += "    precise vec4 cp = mac_mul(ip.xxxx, wvp[0]);\n";
+        s += "    cp = mac_mul(ip.yyyy, wvp[1]) + cp;\n";
+        s += "    cp = mac_mul(ip.zzzz, wvp[2]) + cp;\n";
+        s += "    cp = mac_mul(ip.wwww, wvp[3]) + cp;\n";
         s += "    vec3 vp = (ip * wv).xyz;\n";
         s += "    vec3 vn = (vec4(" + v(2, "vec4(0.0)") + ".xyz, 0.0) * wvn).xyz;\n";
         if (f.light & 8) s += "    vn = dot(vn, vn) > 0.0 ? normalize(vn) : vn;\n";
@@ -711,26 +718,14 @@ std::string FixedVertex(uint16_t regs, uint64_t decode, bool pretransformed, con
     }
     s += "    oFog = " + v(5, "vec4(0.0)") + ";\n";
     if (pretransformed) return s + VsEpilogue(quad);
-    s += R"(
-    // like the pretransformed ones, target sized passes end half a console pixel short of the far edges
-    vec2 sp = (vec2(cp.x, -cp.y) / cp.w + 1.0) * 0.5 * surf.xy;
-    if (surf.w == 0.0 && abs(sp.x - (surf.x - 0.5)) < 1e-3) cp.x = cp.w;
-    if (surf.w == 0.0 && abs(sp.y - (surf.y - 0.5)) < 1e-3) cp.y = -cp.w;
+    // to the screen as the library's program epilogue does with c-38 and c-37
+    s += R"(    precise vec4 rw = ilu_rcc(cp.w);
+    oPos.xyz = mac_mul(cp.xyzz, vpscale.xyzz).xyz;
+    oPos.xyz = (mac_mul(oPos.xyzz, rw.xxxx) + vpoffset.xyzz).xyz;
+    oPos.w = cp.w;
+    oFog = vec4(abs((cp.z * vpscale.z + cp.w * vpoffset.z) * surf.z));
 )";
-    if (quad) s += "    o.e = vec4(sp, (vec2(cp.x, -cp.y) / cp.w + 1.0) * 0.5 * surf.xy);\n";
-    s += R"(    gl_Position = vec4(cp.x, -cp.y, 2.0 * cp.z - cp.w, cp.w);
-    o.d0 = saturate(oD0);
-    o.d1 = saturate(oD1);
-    o.b0 = o.d0;
-    o.b1 = o.d1;
-    o.tc0 = oT0;
-    o.tc1 = oT1;
-    o.tc2 = oT2;
-    o.tc3 = oT3;
-    o.fogamt = fogfactor(abs(cp.z));
-}
-)";
-    return s;
+    return s + VsEpilogue(quad);
 }
 
 std::string Pixel(const PixelKey& k) {
