@@ -180,14 +180,14 @@ void Build() {
     cpu.set = [](Settings& s, uint32_t v) { s.cpu_hz = v; };
     cpu.clock = true;
     cpu.module = 0;
-    cpu.choices = {{kClockAuto, "Auto", "The recommended clock for the game: its translated code needs the CPU's speed."},
+    cpu.choices = {{kClockAuto, "Auto", "The recommended clock for the game: a medium overclock."},
                    {0, "Stock (1020 MHz)", "The console's normal clock: busy places can drop under 30 FPS."},
                    {1224000000, "1224 MHz", "A clock some Switch games use: a little more battery use."},
                    {1428000000, "1428 MHz", above},
                    {1581000000, "1581 MHz", above},
                    {1785000000, "1785 MHz", above}};
-    cpu.help = "The game's translated code and the graphics driver run on the CPU. Auto keeps it at 1785 MHz, "
-               "a clock Nintendo uses too, while the game runs.";
+    cpu.help = "The game's translated code and the graphics driver run on the CPU. Auto keeps it at 1581 MHz "
+               "while the game runs.";
     g_items.push_back(cpu);
 
     Item gpu;
@@ -199,15 +199,14 @@ void Build() {
     const char* hot = docked ? "" : "Above Nintendo's handheld limit: more heat and battery drain.";
     const char* more = docked ? "" : "Above the normal handheld clock: more battery use.";
     const char* low = docked ? "Below the normal docked clock: slower graphics." : "";
-    gpu.choices = {{kClockAuto, "Auto", "460.8 MHz at 480p in handheld mode; 768 MHz at 720p and 1080p, and docked."},
+    gpu.choices = {{kClockAuto, "Auto", "614.4 MHz in handheld mode, 768 MHz docked."},
                    {0, docked ? "Stock (768 MHz)" : "Stock (307.2 MHz)", ""},
                    {307200000, "307.2 MHz", low},
                    {384000000, "384 MHz", docked ? low : more},
                    {460800000, "460.8 MHz", docked ? low : more},
                    {614400000, "614.4 MHz", docked ? low : hot},
                    {768000000, "768 MHz", hot}};
-    gpu.help = "The Switch's graphics chip. Auto raises it with the resolution; 460.8 MHz is the highest clock "
-               "Nintendo uses in handheld mode.";
+    gpu.help = "The Switch's graphics chip. 460.8 MHz is the highest clock Nintendo uses in handheld mode.";
     g_items.push_back(gpu);
 
     Item mem;
@@ -216,7 +215,7 @@ void Build() {
     mem.set = [](Settings& s, uint32_t v) { s.mem_hz = v; };
     mem.clock = true;
     mem.module = 2;
-    mem.choices = {{kClockAuto, "Auto", ""},
+    mem.choices = {{kClockAuto, "Auto", "The console's own clock."},
                    {0, docked ? "Stock (1600 MHz)" : "Stock (1331.2 MHz)", ""},
                    {1331200000, "1331.2 MHz", docked ? "Slower memory: a lower frame rate in busy places." : ""},
                    {1600000000, "1600 MHz", docked ? "" : "Above the normal handheld clock: more battery use."}};
@@ -253,15 +252,14 @@ void Build() {
     };
     ren.next_start = true;
     const bool dk_off = CurrentSettings().renderer == Renderer::Deko3d && CurrentSettings().deko3d_failed;
-    ren.choices = {{uint32_t(Renderer::Deko3d), dk_off ? "deko3d (OpenGL now)" : "deko3d",
+    ren.choices = {{uint32_t(Renderer::OpenGl), "OpenGL", ""},
+                   {uint32_t(Renderer::Deko3d), dk_off ? "deko3d (OpenGL now)" : "deko3d",
                     dk_off ? "A start on deko3d stopped in its first minute, so OpenGL draws the game. Choose deko3d "
                              "again (move away and back) to try it again."
-                           : ""},
-                   {uint32_t(Renderer::OpenGl), "OpenGL",
-                    "Through Mesa: slower than deko3d, for comparing."},
+                           : "Experimental: it can stop at the start on some consoles, the next start then uses OpenGL."},
                    {uint32_t(Renderer::Cpu), "CPU", "Many times slower: only to see whether a fault in the picture comes from the GPU renderer."}};
-    ren.help = "What draws the game. deko3d is the Switch's own graphics API: less work for the CPU than OpenGL. "
-               "If a start on it stops early, the next uses OpenGL. Held at start: ZL OpenGL, R the CPU renderer.";
+    ren.help = "What draws the game: OpenGL through Mesa, or deko3d, the Switch's own API, which asks less of the CPU. "
+               "Held at start: ZL OpenGL, R the CPU renderer.";
     g_items.push_back(ren);
 
     Item rt;
@@ -288,7 +286,7 @@ void Build() {
     restore.kind = Kind::Restore;
     restore.label = "Restore recommended settings";
     restore.help = "480p, 4:3 with black sides, smooth upscaling, standard texture filtering, medium vibration, the Xbox "
-                   "button layout, the console's own clocks (no overclock), no counter, full volume, deko3d on its "
+                   "button layout, the console's own clocks (no overclock), no counter, full volume, OpenGL on its "
                    "own thread, no start-up log.";
     g_items.push_back(restore);
 
@@ -445,7 +443,10 @@ void Draw() {
                                        : std::to_string(it.get(CurrentSettings()));
             if (it.module >= 0 && it.get(CurrentSettings()) == kClockAuto) {
                 uint32_t hz[3];
-                ClocksFor(CurrentSettings(), clocks::Docked(), hz[0], hz[1], hz[2]);
+                const bool docked = clocks::Docked();
+                ClocksFor(CurrentSettings(), docked, hz[0], hz[1], hz[2]);
+                // 0: the console's own clock
+                if (!hz[2]) hz[2] = docked ? 1600000000u : 1331200000u;
                 v = "Auto (" + MhzText(hz[it.module]) + ")";
             }
             c.Text(value_mid - TextWidth(v) / 2, ty, v, it.clock && !clocks_ok ? kGray : kWhite);

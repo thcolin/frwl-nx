@@ -29,7 +29,7 @@ struct Settings {
     uint32_t mem_hz = 0;
     Counter counter = Counter::Off;
     uint32_t volume = 100;     // percent of the game's sound
-    Renderer renderer = Renderer::Deko3d;  // the next start
+    Renderer renderer = Renderer::OpenGl;  // the next start (deko3d, still experimental, only when chosen)
     bool deko3d_failed = false;  // deko3d did not get through its first minute: OpenGL until deko3d is chosen again
     bool render_thread = true; // the GPU renderer on a thread of its own (the next start)
     bool startup_log = false;  // the newest log lines on screen while the game starts (the next start)
@@ -37,9 +37,9 @@ struct Settings {
 
 // the recommended ones
 Settings DefaultSettings();
-// the clocks the settings ask for now, in Hz (0 the system's): Auto is 1785 MHz CPU, 1600 MHz memory, and a GPU
-// clock for the resolution: 460.8 MHz (Nintendo's handheld top) at 480p in handheld mode, else 768 MHz. The system's
-// own clocks are the default: the port overclocks only when the player chooses it
+// the clocks the settings ask for now, in Hz (0 the system's): Auto, the recommended overclock, is a medium one:
+// 1581 MHz CPU, 614.4 MHz GPU in handheld mode (768 MHz, the console's own, docked) and the console's own memory
+// clock. The system's own clocks are the default: the port overclocks only when the player chooses it
 void ClocksFor(const Settings& s, bool docked, uint32_t& cpu_hz, uint32_t& gpu_hz, uint32_t& mem_hz);
 // what the menu shows and changes, and what this run started with
 Settings& CurrentSettings();

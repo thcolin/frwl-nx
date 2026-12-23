@@ -1,7 +1,7 @@
 #!/bin/bash
 # build.sh: frwl.nro from generated/game, the code xbe_recomp made from the player's own default.xbe.
 #   env: DEVKITPRO (/opt/devkitpro), JOBS (nproc), OUT (build-switch)
-# Needs devkitA64, libnx, deko3d, switch-tools, switch-mesa (OpenGL, the second renderer) and libuam (deko3d's shader
+# Needs devkitA64, libnx, deko3d, switch-tools, switch-mesa (OpenGL, the default renderer) and libuam (deko3d's shader
 # compiler, tools/switch/build_libuam.sh). The .nro holds code derived from
 # the game: it is for the person who owns that copy, never to be shared.
 set -e
@@ -61,7 +61,7 @@ if [ ! "$OUT/uam_private.o" -nt "$PORTLIBS/lib/libuam.a" ]; then
     rm -f "$OUT/uam_all.o"
 fi
 echo "link"
-$CXX -specs=$DKP/libnx/switch.specs $ARCH -Wl,--gc-sections -Wl,-Map,"$OUT/frwl.map" -o "$OUT/frwl.elf" \
+$CXX -specs=$DKP/libnx/switch.specs $ARCH -Wl,--gc-sections -Wl,--wrap=fatalThrow -Wl,-Map,"$OUT/frwl.map" -o "$OUT/frwl.elf" \
     "${objs[@]}" "$OUT/uam_private.o" "$OUT"/gen/*.o -L$PORTLIBS/lib -L$DKP/libnx/lib -ldeko3d -lEGL -lglapi -ldrm_nouveau -lnx
 nacptool --create "007: From Russia With Love" "thcolin" "$VERSION" "$OUT/frwl.nacp"
 ICON=$R/assets/icon.jpg  # a 256x256 JPEG, kept out of git; libnx's own without it

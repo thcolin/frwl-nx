@@ -57,9 +57,9 @@ bool On(const std::string& v, bool def) {
 Settings DefaultSettings() { return Settings{}; }
 
 void ClocksFor(const Settings& s, bool docked, uint32_t& cpu, uint32_t& gpu, uint32_t& mem) {
-    cpu = s.cpu_hz == kClockAuto ? 1785000000u : s.cpu_hz;
-    gpu = s.gpu_hz == kClockAuto ? (docked || s.resolution > 480 ? 768000000u : 460800000u) : s.gpu_hz;
-    mem = s.mem_hz == kClockAuto ? 1600000000u : s.mem_hz;
+    cpu = s.cpu_hz == kClockAuto ? 1581000000u : s.cpu_hz;
+    gpu = s.gpu_hz == kClockAuto ? (docked ? 768000000u : 614400000u) : s.gpu_hz;
+    mem = s.mem_hz == kClockAuto ? 0u : s.mem_hz;
 }
 Settings& CurrentSettings() { return g_now; }
 const Settings& StartSettings() { return g_start; }
@@ -102,7 +102,7 @@ void LoadSettings() {
             int n = std::atoi(v.c_str());
             if (n >= 0 && n <= 100) s.volume = uint32_t(n);
         } else if (k == "renderer") {
-            s.renderer = v == "cpu" ? Renderer::Cpu : v == "opengl" || v == "gl" ? Renderer::OpenGl : Renderer::Deko3d;
+            s.renderer = v == "cpu" ? Renderer::Cpu : v == "deko3d" ? Renderer::Deko3d : Renderer::OpenGl;
         } else if (k == "deko3d_failed") {
             s.deko3d_failed = On(v, false);
         } else if (k == "render_thread") {
@@ -134,7 +134,7 @@ void SaveSettings() {
       << "         # the frame-rate counter: off, fps, full\n"
       << "volume=" << s.volume << "          # percent\n"
       << "renderer=" << (s.renderer == Renderer::Cpu ? "cpu   " : s.renderer == Renderer::OpenGl ? "opengl" : "deko3d")
-      << "     # deko3d, opengl, cpu\n"
+      << "     # opengl, deko3d (experimental), cpu\n"
       << "deko3d_failed=" << (s.deko3d_failed ? "yes" : "no ") << "  # deko3d stopped in its first minute: OpenGL until deko3d is chosen again\n"
       << "render_thread=" << (s.render_thread ? "on" : "off") << "\n"
       << "startup_log=" << (s.startup_log ? "on" : "off") << "     # the log on screen while the game starts\n";
