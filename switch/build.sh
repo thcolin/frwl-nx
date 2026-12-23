@@ -15,7 +15,8 @@ VERSION=${VERSION:-$(tr -d ' \r\n' < "$R/VERSION")}
 CXX=aarch64-none-elf-g++
 ARCH="-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE"
 DEFS="-D__SWITCH__ -DXBE_SEGMENTED=1 -DXBE_RAW_VERTICES=0 -DXBE_RENDER_THREAD=0"
-BASE="-std=gnu++20 $ARCH $DEFS -fno-strict-aliasing -ffunction-sections -fdata-sections"
+# no fused multiply-add: the Xbox's processor has none, and the title's results must come out bit for bit
+BASE="-std=gnu++20 $ARCH $DEFS -fno-strict-aliasing -ffp-contract=off -ffunction-sections -fdata-sections"
 INC="-isystem $DKP/libnx/include -I$R/sdk/runtime -I$GEN"
 PORTLIBS=$DKP/portlibs/switch
 [ -f "$GEN/x86_func_mapping.cpp" ] || { echo "no recompiled code in $GEN: run xbe_recomp on your default.xbe first"; exit 1; }

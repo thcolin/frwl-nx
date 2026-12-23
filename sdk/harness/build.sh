@@ -22,7 +22,7 @@ REPO=$(realpath "$REPO"); GEN=$(realpath "$GEN"); mkdir -p "$OUT"; OUT=$(realpat
 EXE=${EXE:-$(basename "$GEN")}; GEN_OBJ=${GEN_OBJ:-$OUT/gen}; mkdir -p "$GEN_OBJ" "$OUT/host"
 H=$(dirname "$(realpath "$0")"); RT=$REPO/sdk/runtime
 CXX=${CXX:-clang++}; JOBS=${JOBS:-$(nproc)}
-BASE="-std=c++20 ${ARCH:--march=x86-64-v2} -fno-strict-aliasing $DEFS"
+BASE="-std=c++20 ${ARCH:--march=x86-64-v2} -fno-strict-aliasing -ffp-contract=off $DEFS"
 HOST="$BASE -O1 -g -I$REPO -I$REPO/src -I$RT -I$GEN -I$H -I$H/compat -DXBE_RAW_VERTICES=0 -DXBE_RENDER_THREAD=0"
 GEN_OPT=${GEN_OPT:--O1}
 
