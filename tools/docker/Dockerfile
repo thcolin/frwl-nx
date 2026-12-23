@@ -1,18 +1,23 @@
-# Image de build et de test : devkitA64, deko3d et switch-mesa viennent de l'image de base,
-# on y ajoute libuam (Switch) et de quoi lancer le harness Linux (EGL, llvmpipe, gdb, ffmpeg).
-#   docker build -t frwl-nx-build -f tools/docker/Dockerfile .
-FROM devkitpro-mesa-rust
+# The build image: devkitPro's public one, at the version the port was played with (GCC 15.2.0, libnx 4.12.0,
+# deko3d 0.5.0, switch-mesa 20.1.0), and libuam, which has no package. From the repository's root:
+#   docker build -t frwl-nx -f tools/docker/Dockerfile .
+# The Linux test harness (sdk/harness/) needs Clang, EGL, llvmpipe, gdb and ffmpeg as well, 1 GB more, in a second image:
+#   docker build -t frwl-nx-harness --target harness -f tools/docker/Dockerfile .
+FROM devkitpro/devkita64:20260219 AS base
+
+FROM base AS libuam
+RUN apt-get update && apt-get install -y --no-install-recommends meson bison flex python3-mako
+COPY tools/switch/build_libuam.sh /tmp/tools/switch/
+RUN bash /tmp/tools/switch/build_libuam.sh
+
+FROM base AS switch
+COPY --from=libuam /opt/devkitpro/portlibs/switch/lib/libuam.a /opt/devkitpro/portlibs/switch/lib/
+COPY --from=libuam /opt/devkitpro/portlibs/switch/include/libuam /opt/devkitpro/portlibs/switch/include/libuam
+
+FROM switch AS harness
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libegl-dev libgl-dev libegl-mesa0 libgl1-mesa-dri mesa-utils-extra \
-        gdb ffmpeg python3-pil lld \
+        clang libegl-dev libgl-dev libegl-mesa0 libgl1-mesa-dri gdb ffmpeg \
     && rm -rf /var/lib/apt/lists/*
-COPY tools/switch/build_libuam.sh /tmp/libuam/tools/switch/build_libuam.sh
-RUN WORK=/tmp/libuam/work bash /tmp/libuam/tools/switch/build_libuam.sh && rm -rf /tmp/libuam
-# deko3d : la 0.5.0 de devkitPro n'a ni l'orientation de l'axe Y, ni les correctifs de son dépôt depuis
-RUN git clone -q https://github.com/fincs/dekotools.git /tmp/dekotools && cd /tmp/dekotools \
-    && git checkout -q c15523cea963c04fad77a46f23c3a96d26a86ab9 \
-    && meson setup build && ninja -C build install && rm -rf /tmp/dekotools
-RUN git clone -q https://github.com/devkitPro/deko3d.git /tmp/deko3d && cd /tmp/deko3d \
-    && git checkout -q 373bfd43d8b2d805fa2eb7d406dbb823032df958 \
-    && export DEVKITPRO=/opt/devkitpro PATH=/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH \
-    && make -j4 && make install && rm -rf /tmp/deko3d
+
+# what a build without --target gives
+FROM switch

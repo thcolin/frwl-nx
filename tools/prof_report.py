@@ -16,7 +16,7 @@ Tables, as shares of the thread's samples:
   inclusive  the functions on the stack, itself included (up to 15 deep)
   pairs      the function it was in, and its caller
 
-nm comes from the frwl-nx-build Docker image. python3 tools/prof_report.py --selftest checks the reading.
+nm comes from devkitA64, or from the frwl-nx Docker image without it. python3 tools/prof_report.py --selftest checks the reading.
 """
 import argparse
 import bisect
@@ -47,7 +47,7 @@ def run_nm(elf):
     cmd = [NM, "-nC", elf]
     if not os.access(NM, os.X_OK):
         folder = os.path.dirname(elf)
-        cmd = ["docker", "run", "--rm", "-v", f"{folder}:{folder}:ro", "frwl-nx-build"] + cmd
+        cmd = ["docker", "run", "--rm", "-v", f"{folder}:{folder}:ro", "frwl-nx"] + cmd
     return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
 
 

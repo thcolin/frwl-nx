@@ -1,4 +1,4 @@
-# données du jeu et code généré depuis le jeu : jamais dans git
+# the game's data and the code made from it: never in git
 /assets/
 /generated/
 /out/
@@ -7,6 +7,7 @@
 /build-*.log
 /game/
 /runs/
+/switch_sd/
 *.iso
 *.xiso
 *.7z
@@ -16,7 +17,7 @@
 *.map
 *.o
 
-# fichiers écrits à l'exécution
+# written when the game runs
 settings.toml
 settings.ini
 /logs/

@@ -1,9 +1,10 @@
 #!/bin/bash
-# build.sh: frwl.nro from generated/game, the code xbe_recomp made from the player's own default.xbe.
-#   env: DEVKITPRO (/opt/devkitpro), JOBS (nproc), OUT (build-switch)
+# build.sh: frwl.nro from generated/game, the code xbe_recomp made from the player's own default.xbe, then the folder
+# for the SD card: switch_sd/switch/frwl/ with frwl.nro, LICENSES.txt and an empty game/ for the disc image.
+#   env: DEVKITPRO (/opt/devkitpro), JOBS (nproc), OUT (build-switch), SD_ROOT (switch_sd)
 # Needs devkitA64, libnx, deko3d, switch-tools, switch-mesa (OpenGL, the default renderer) and libuam (deko3d's shader
-# compiler, tools/switch/build_libuam.sh). The .nro holds code derived from
-# the game: it is for the person who owns that copy, never to be shared.
+# compiler, tools/switch/build_libuam.sh): all are in the image of tools/docker/Dockerfile. The .nro holds code derived
+# from the game: it is for the person who owns that copy, never to be shared.
 set -e
 R=$(cd "$(dirname "$0")/.." && pwd)
 DKP=${DEVKITPRO:-/opt/devkitpro}
@@ -68,4 +69,8 @@ nacptool --create "007: From Russia With Love" "thcolin" "$VERSION" "$OUT/frwl.n
 ICON=$R/assets/icon.jpg  # a 256x256 JPEG, kept out of git; libnx's own without it
 [ -f "$ICON" ] || ICON=$DKP/libnx/default_icon.jpg
 elf2nro "$OUT/frwl.elf" "$OUT/frwl.nro" --icon="$ICON" --nacp="$OUT/frwl.nacp"
-ls -l "$OUT/frwl.nro"
+DEST=${SD_ROOT:-$R/switch_sd}/switch/frwl
+mkdir -p "$DEST/game"
+cp "$OUT/frwl.nro" "$R/switch/LICENSES.txt" "$DEST/"
+echo "copy $DEST to the card's switch/ folder, and your disc image into its game/"
+ls -l "$DEST/frwl.nro"
