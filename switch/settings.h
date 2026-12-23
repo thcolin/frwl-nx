@@ -1,0 +1,76 @@
+#pragma once
+#include <cstdint>
+#include <string>
+
+// The port's own settings, changed in the debug menu (ZL + ZR + -) and kept in settings.ini beside the .nro.
+namespace sw {
+
+enum class Counter { Off, Fps, Full };
+// the picture on the screen: 4:3 with black, blurred or web sides, or the game's own 16:9 across it
+// (Suit, the web in Spider-Man's suit colours, Tv, a 70s CRT television, and Tv2000, a 2000s one, came later: the
+// values are kept). Wide: 16:9 with 4:3's height and more at the sides; WideClose: 16:9 with 4:3's width, closer, and
+// the HUD a tenth bigger
+enum class Screen { Black, Blur, Web, Wide, Suit, Tv, Tv2000, WideClose };
+enum class Rumble { Off, Low, Medium, High };
+// the CRT filter over the picture: off, light, or strong (curved glass too)
+enum class Crt { Off, Light, Strong };
+// the face buttons: by position, as on the Xbox's controller (the game's A is the Switch's B, the bottom one), or by
+// letter, as printed on the Switch's (the game's A is the Switch's A)
+enum class Buttons { Xbox, Switch };
+// what draws the game: deko3d (the Switch's own graphics API, through gl/dk_gl.cpp), OpenGL through Mesa, or the CPU
+enum class Renderer { Cpu, OpenGl, Deko3d };
+// chosen in the pre-launch menu (switch/launcher) at every start: Original, the game as it was released on the Xbox,
+// none of the port's additions; Remaster, with them (photo mode, the HUD button, achievements, the picture settings)
+enum class GameMode { Original, Remaster };
+// a clock setting: 0 the system's own clock, kClockAuto the port's choice for the game (ClocksFor), else Hz
+constexpr uint32_t kClockAuto = 0xFFFFFFFFu;
+
+struct Settings {
+    uint32_t language = 0;     // 0 the console's; else the game's language code: 1 English, 3 German, 4 French,
+                               // 5 Spanish, 6 Italian (the next start)
+    uint32_t voices = 0;       // the voices' language, 0 Auto (the language's when the copy has its voices), else a
+                               // code as language's (the next start)
+    uint32_t resolution = 480; // the picture drawn this many pixels tall: 480 as the console, 720, 1080
+    Screen screen = Screen::Black;
+    bool sharp = false;        // the picture and the movies enlarged with a sharper filter
+    Crt crt = Crt::Off;        // a CRT television's look over the picture
+    uint32_t anisotropy = 1;   // textures' anisotropic filtering: 1 none, 2, 4, 8, 16
+    Rumble rumble = Rumble::Medium;
+    Buttons buttons = Buttons::Xbox;
+    uint32_t cpu_hz = 0;       // 0 the system's own clock (no overclock until the player chooses one), kClockAuto
+    uint32_t gpu_hz = 0;       // the port's choice for the game, else Hz
+    uint32_t mem_hz = 0;
+    Counter counter = Counter::Off;
+    uint32_t volume = 100;     // percent of the game's sound
+    Renderer renderer = Renderer::Deko3d;  // the next start
+    bool deko3d_failed = false;  // deko3d did not get through its first minute: OpenGL until deko3d is chosen again
+    bool hud = true;             // the game's HUD in play (- and R3 change it)
+    bool render_thread = true; // the GPU renderer on a thread of its own (the next start)
+    bool startup_log = false;  // the newest log lines on screen while the game starts (the next start)
+    GameMode mode = GameMode::Remaster;  // the one chosen last, where the pre-launch menu starts
+    std::string game_file;     // the copy of the game chosen in the pre-launch menu (its file or folder name)
+};
+
+// the recommended ones
+Settings DefaultSettings();
+// the mode this start plays in (the pre-launch menu sets it): Original Mode keeps the Xbox's picture whatever the
+// settings say, without changing them, so the two modes keep their own
+void SetGameMode(GameMode mode);
+GameMode CurrentMode();
+// the settings as the game uses them in the current mode: in Original Mode 480p, 4:3 with black sides, smooth
+// upscaling, no CRT filter, standard texture filtering, the HUD shown and the voices of the text's language
+Settings Effective(const Settings& s);
+// the clocks the settings ask for now, in Hz (0 the system's): Auto is 1785 MHz CPU, 1600 MHz memory, and a GPU
+// clock for the resolution: 460.8 MHz (Nintendo's handheld top) at 480p in handheld mode, else 768 MHz. The system's
+// own clocks are the default: the port overclocks only when the player chooses it
+void ClocksFor(const Settings& s, bool docked, uint32_t& cpu_hz, uint32_t& gpu_hz, uint32_t& mem_hz);
+// what the menu shows and changes, and what this run started with
+Settings& CurrentSettings();
+const Settings& StartSettings();
+// the pre-launch menu's choices become what this run starts with
+void StartWithCurrentSettings();
+// settings.ini in the current folder; missing or unreadable values keep their defaults
+void LoadSettings();
+void SaveSettings();
+
+}  // namespace sw
