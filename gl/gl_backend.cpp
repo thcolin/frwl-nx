@@ -45,7 +45,7 @@ namespace {
 constexpr uint64_t kStaleFrames = 8;  // frames a target may go unused and still be read back
 // the GLSL this renderer and gl/glsl.cpp make: a new number whenever any program's text changes, which starts the
 // shader list over
-constexpr int kShaderGenerator = 1;
+constexpr int kShaderGenerator = 2;
 constexpr float kDepth24Max = 16777215.0f;
 constexpr float kUpscaledMin = 1.01f;   // host texels per console texel past rounding: the target is upscaled
 constexpr float kGlowBoxTexels = 3.0f;  // console texels across the box each wide tap averages, as d3d12.cpp's
