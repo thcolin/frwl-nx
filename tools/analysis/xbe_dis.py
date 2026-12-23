@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disassemble XBE functions: python3 -I dis.py default.xbe addr[,maxinsns] ..."""
+"""Disassemble XBE functions: python3 -I xbe_dis.py default.xbe addr[,maxinsns] ..."""
 import sys, os, re
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from xbe_info import XBE

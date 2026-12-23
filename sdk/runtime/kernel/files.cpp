@@ -747,8 +747,8 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     // title gets STATUS_PENDING and the result later (GetOverlappedResult). Here it is done already, and its
     // status block, event and file are set before the call returns, but the call still says pending: Spider-Man 2
     // reads a save 512 bytes a frame and takes a read that completes at once for the end of the file, so its
-    // saves never loaded (it stopped after 1 KB of 48 and found them damaged). The disc's files, read the same
-    // way since the first versions, and reads with a completion routine (ReadFileEx) are left as they were.
+    // saves never loaded (it stopped after 1 KB of 48 and found them damaged). Reads of the disc's files, and
+    // reads with a completion routine (ReadFileEx), say they are done at once.
     const bool pending = f->async && f->fp && !apc;
     if (Traced(f->host.string()))
         LOGI("filetrace: %s %s at %llu, %u of %u bytes%s, buffer %08X, event %X apc %X, callers%s", write ? "write" : "read",

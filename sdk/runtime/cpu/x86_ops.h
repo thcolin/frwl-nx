@@ -75,7 +75,7 @@ struct __attribute__((packed, may_alias)) x86_pf64 { double v; };
 
 #define X87_ST(i) ctx.st[(ctx.top + (i)) & 7]
 
-// runtime services, implemented in src/cpu/dispatch.cpp
+// runtime services, implemented in cpu/dispatch.cpp
 void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target);
 // a jump to a C++ catch continuation unwinds the host stack to the frame that resumes there (esp as the CRT set it)
 struct X86Resume {

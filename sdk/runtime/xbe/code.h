@@ -1,8 +1,6 @@
 #pragma once
 // An xbe's game code: the same in every release built from the same code, whatever the edition (region, language)
-// its header and certificate name. Its SHA-1 tells a release a recompiled build runs, and a locked .nro of version
-// 2 (tools/lock_nro.py) is unlocked with it. Self-contained, as tools/lock_nro.py and installer/index.html make the
-// same bytes:
+// its header and certificate name. Its SHA-1 tells a release a recompiled build runs. The bytes it is made from:
 //   for each section the title loads (all but those inserted as files, flag 8: the dashboard's images, .XTLID), in the
 //   header's order: its address, virtual size and raw size (little endian, 4 bytes each), then its raw bytes;
 //   then the entry point and the kernel imports' address (4 bytes each, with the retail keys).

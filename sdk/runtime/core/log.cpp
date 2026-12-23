@@ -40,7 +40,7 @@ constexpr size_t kPendingMax = 1 << 20;
 
 // The same message (its format) more than kFloodLines times in kFloodSeconds: the rest of that time it is counted,
 // not written, and a line then says how many were left out. Errors are always written. A message written every frame
-// (0.2.0's and 0.2.1's 16:9 camera line, thousands of times a minute) can no longer fill the log or the card.
+// (thousands of times a minute) can no longer fill the log or the card.
 constexpr uint32_t kFloodLines = 100;
 constexpr double kFloodSeconds = 10.0;
 struct Flood {

@@ -2,7 +2,9 @@
 // Two GL renderers side by side in one run, to prove that a change to the renderer changes no pixel: the one being
 // worked on and the same file from an earlier commit (tools/test/twin.sh builds it), each on a thread and a GL context
 // of its own, given the same draws at the same time. Before every frame is shown, each target of one is compared with
-// the other's, colour and depth. The game waits for both, so they read the same guest memory (run it without RT).
+// the other's, colour and depth. Without RT the game waits for both, so they read the same guest memory. RT=1 also puts
+// State::changed (gpu/state.h) to the test, which only the render thread fills in. But the game then writes a movie's
+// next picture while they read this one, and they differ: start after the movie (TWINFROM).
 // TWINFROM=f: nothing is drawn before frame f (GL_RASTERIZER_DISCARD), to get there sooner
 // TWINDRAW=f: in frame f the targets are compared after every draw, to name the first one that differs
 // TWINSEED=n: the worked on renderer gets one wrong pixel in frame n, to see the comparison find it

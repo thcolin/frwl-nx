@@ -7,6 +7,8 @@ the SDK runtime as they are, with these stand ins.
 - `pad_script.cpp` port 0 from a script, then `GameInfo::pad` as on Windows
 - `null_audio.cpp` the mixer pulled every 10 ms, output dropped
 - `null_backend.cpp` counts frames, lists draws, draws chosen frames with `reference_renderer.cpp` (CPU, into guest memory)
+- `gl_harness.cpp` with `GL=1`, the OpenGL renderer of `gl/` on Mesa's llvmpipe; `gl_count.h` counts its calls and
+  `gl_twin.h` compares two versions of it
 - `main_test.cpp` runs `GameInfo::init` and `window` (with no window), then boots the image
 - `compat/` the few Win32, Winsock and DXGI names portable sources use
 
@@ -22,6 +24,9 @@ sdk/harness/build.sh -r <repo> -g <generated/image> -o <out> [-n exe] [-x regex]
 
 ## Run
 
+The commands for this game, and the variables of the OpenGL renderer, are in
+[docs/technical-notes.md](../../docs/technical-notes.md#the-linux-harness).
+
 ```
 sdk/harness/run.sh -x <exe> -g <game folder> -o <out> [-t seconds] [-s script]... [-n instances] [-d seconds]
 ```
@@ -32,7 +37,8 @@ Instance k runs in `<out>/k` with its own `logs`, `hdd` and `cap`. With more tha
 Environment:
 
 - `SCRIPT` pad script: lines of `frame buttons [frames held]` (default 8), `#` comments, buttons joined with `+`:
-  `UP DOWN LEFT RIGHT START BACK A B X Y LT RT LS LSD LSL LSR`. Frames are presented frames.
+  `UP DOWN LEFT RIGHT START BACK A B X Y BLACK WHITE LT RT LTHUMB RTHUMB`, `LS LSD LSL LSR` for the left stick up, down,
+  left and right, `RS RSD RSL RSR` for the right one. Frames are presented frames.
 - `cmd` file in the run folder: `buttons [frames held]`, pressed once when read
 - `REF=N` every Nth frame drawn by the reference renderer into `cap/ref_<frame>.tga`
 - `snap` file in the run folder: the next two frames drawn into `snap_1.tga` and `snap_2.tga`
