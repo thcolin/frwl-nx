@@ -7,6 +7,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "app/app.h"
 #include "core/diag.h"
@@ -51,6 +52,14 @@ using namespace kernel;
 #ifndef SYM_D3DDevice_RunPushBuffer
 #define SYM_D3DDevice_RunPushBuffer FFFFFE06
 #define HAS_D3DDevice_RunPushBuffer 0
+#endif
+#ifndef SYM_D3DDevice_SetRenderTargetFast
+#define SYM_D3DDevice_SetRenderTargetFast FFFFFE07
+#define HAS_D3DDevice_SetRenderTargetFast 0
+#endif
+#ifndef SYM_D3DDevice_GetTile
+#define SYM_D3DDevice_GetTile FFFFFE08
+#define HAS_D3DDevice_GetTile 0
 #endif
 
 namespace gpu {
@@ -97,6 +106,10 @@ uint32_t g_buffer_count = 2;
 uint32_t g_depth = 0;
 uint32_t g_scratch_push = 0, g_scratch_size = 0;
 uint32_t g_walk = 0;  // first scratch command not read yet
+uint32_t g_slot_object = 0;         // the shader object SelectVertexShader's programs take their layout from, 0 none
+uint32_t g_slot_fvf = 0;            // or the vertex format it was called over, 0 none
+uint32_t g_input_object = 0;        // SetVertexShaderInput's override object, 0 none
+uint32_t g_stream_input_count = 0;  // and its streams
 
 uint32_t Dev(uint32_t off) { return R32(kDevice + off); }
 void SetDev(uint32_t off, uint32_t v) { W32(kDevice + off, v); }
@@ -209,12 +222,20 @@ void UpdateViewportConstants() {
     }
 }
 
+// samples a pixel the title asked CreateDevice for, across and down: the console's frame buffers are that much bigger
+// than its screen space, the host's are not
+uint32_t g_frame_samples_x = 1, g_frame_samples_y = 1;
+
 // the render target's samples per pixel, from the multisample mode for the back buffer or for other targets
 // (D3DMULTISAMPLEMODE_1X 0, 2X 1, 4X 2)
 void UpdateAntiAlias() {
     bool back = g_state.rt.header && g_state.rt.header == Dev(kDevBackBuffer);
     uint32_t mode = g_state.rs[back ? gpu::kRsMultiSampleMode : gpu::kRsMultiSampleRenderTargetMode];
     uint32_t x = mode == 1 || mode == 2 ? 2 : 1, y = mode == 2 ? 2 : 1;
+    if (back) {
+        x = std::max(x / g_frame_samples_x, 1u);
+        y = std::max(y / g_frame_samples_y, 1u);
+    }
     if (x != g_state.aa_x || y != g_state.aa_y)
         LOG_FIRST(8, "d3d: %s drawn with %ux%u samples a pixel (multisample mode %u)", back ? "the back buffer" : "a render target",
                   x, y, mode);
@@ -297,6 +318,9 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     if (!h) h = 480;
     LOGI("d3d: CreateDevice %ux%u format %X buffers %u depth %u format %X interval %X flags %X multisample %X", w, h, fmt,
          count, auto_depth, depth_fmt, interval, R32(pp + 0x28), R32(pp + 0x10));
+    // D3DMULTISAMPLE_TYPE: samples across in bits 4 to 7, down in bits 0 to 3
+    g_frame_samples_x = std::max(R32(pp + 0x10) >> 4 & 15, 1u);
+    g_frame_samples_y = std::max(R32(pp + 0x10) & 15, 1u);
     std::memset(HostPtr(kDevice), 0, XDK_CDevice_Size);
     W32(kDevicePtr, kDevice);
     ScratchPush();
@@ -485,9 +509,9 @@ HLE_STDCALL(D3DDevice_SetGammaRamp, 2) {
 
 // targets and presentation
 
-HLE_STDCALL(D3DDevice_SetRenderTarget, 2) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
-    uint32_t rt = a[0] ? a[0] : Dev(kDevRenderTarget), zs = a[1];
+namespace {
+// the device's targets become rt and zs, the references move from the old ones
+void ApplyRenderTarget(X86Context& ctx, uint32_t rt, uint32_t zs) {
     AddRef(ctx, rt);
     uint32_t old_rt = Dev(kDevRenderTarget), old_zs = Dev(kDevDepth);
     SetDev(kDevRenderTarget, rt);
@@ -498,11 +522,24 @@ HLE_STDCALL(D3DDevice_SetRenderTarget, 2) {
     g_state.rt = SurfaceOf(rt);
     g_state.zs = SurfaceOf(zs);
     UpdateAntiAlias();
+}
+}  // namespace
+
+HLE_STDCALL(D3DDevice_SetRenderTarget, 2) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    ApplyRenderTarget(ctx, a[0] ? a[0] : Dev(kDevRenderTarget), a[1]);
     // SetRenderTarget resets the viewport to the whole target
     uint32_t w, h;
     gpu::SurfaceSize(g_state.rt, w, h);
     g_state.viewport = {0, 0, w, h, 0.0f, 1.0f};
     UpdateViewportConstants();
+    return 0;
+}
+
+// (rt, zs, flags): the surfaces alone, the viewport stays as it was
+HLE_STDCALL(D3DDevice_SetRenderTargetFast, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    ApplyRenderTarget(ctx, a[0], a[1]);
     return 0;
 }
 
@@ -550,7 +587,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     }
     Walk(Dev(kDevPush));  // reports asked for at the end of the frame
     // D3DPRESENT_INTERVAL in the render state table: ONE 1, TWO 2, THREE 4, FOUR 8, the _OR_IMMEDIATE ones 0x10 to
-    // 0x80, IMMEDIATE 0x80000000; DEFAULT (0) is ONE. This game sets TWO: 30 frames a second, which its movies count on
+    // 0x80, IMMEDIATE 0x80000000; DEFAULT (0) is ONE
     {
         static uint32_t last_interval = ~0u;
         uint32_t interval = R32(kRenderState + gpu::kRsPresentationInterval * 4);
@@ -779,7 +816,7 @@ HLE_STDCALL(D3DDevice_SetStreamSource, 3) {
     W32(kStreams + n * kStreamSize + XDK_Stream_Stride, stride);
     W32(kStreams + n * kStreamSize + XDK_Stream_Buffer, vb);
     Release(ctx, old);
-    g_state.streams[n] = {vb, stride};
+    if (!g_input_object || n >= g_stream_input_count) g_state.streams[n] = {vb, stride};
     return 0;
 }
 
@@ -855,6 +892,7 @@ HLE_STDCALL(D3DDevice_GetVertexShaderFunction, 3) {
 HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t h = a[0];
+    g_slot_object = g_slot_fvf = 0;
     g_state.vs_handle = h;
     g_state.vs = nullptr;
     if (h & 1) {
@@ -906,14 +944,13 @@ constexpr uint32_t kProgramSlots = 136;
 constexpr uint32_t kVsoFlags = 0x4, kVsoProgramDwords = 0xC, kVsoAttributes = 0x14, kVsoProgram = 0x114;
 std::array<uint32_t, kProgramSlots * 4> g_slots{};
 uint32_t g_slot_start = 0;
-uint32_t g_slot_object = 0;  // SelectVertexShader's object, 0 none
-uint32_t g_input_object = 0;  // SetVertexShaderInput's override object, 0 none
 struct StreamInput {
     uint32_t vb = 0, stride = 0, offset = 0;
 };
 std::array<StreamInput, 16> g_stream_inputs{};
-uint32_t g_stream_input_count = 0;
 std::unordered_map<uint64_t, std::shared_ptr<gpu::VertexShader>> g_slot_vs;
+
+uint32_t g_push_constant = 0, g_push_slot = 0;  // where raw pushes load constants and programs next, as the hardware's registers
 
 // push buffer commands of a program and its constants: 0x0B00 instructions at the load slot (set by 0x1E9C),
 // 0x0B80 constants at the constant slot (set by 0x1EA4)
@@ -949,19 +986,29 @@ void RunProgramCommands(uint32_t p, uint32_t end, uint32_t slot) {
 // made from the slots and the layout in place, and a VertexShader only for one not seen before.
 void SelectFromSlots() {
     uint32_t object = g_input_object ? g_input_object : g_slot_object;
-    if (!object) return;
+    if (!object && !g_slot_fvf) return;
     uint32_t last = g_slot_start;
     while (last + 1 < kProgramSlots && !(g_slots[last * 4 + 3] & 1)) last++;  // FINAL
     const uint32_t* program = &g_slots[g_slot_start * 4];
     const size_t words = size_t(last + 1 - g_slot_start) * 4;
     std::array<gpu::VertexShader::Input, 16> inputs{};
+    auto made = g_vs.find(object | 1);  // CreateVertexShader's, else a guest object
+    if (!object) {
+        gpu::VertexShader fvf;
+        gpu::FvfInputs(g_slot_fvf, fvf);
+        inputs = fvf.inputs;
+    } else if (made != g_vs.end()) {
+        inputs = made->second->inputs;
+    }
     uint32_t vaf = object + kVsoAttributes;
-    for (uint32_t r = 0; r < 16; r++) {
+    for (uint32_t r = 0; object && made == g_vs.end() && r < 16; r++) {
         uint32_t stream = R32(vaf + r * 16), offset = R32(vaf + r * 16 + 4), format = R32(vaf + r * 16 + 8);
         if ((format & 0xF0) == 0 || stream >= 16) continue;  // D3DVSDT_NONE: no element
-        if (g_input_object && stream < g_stream_input_count) offset += g_stream_inputs[stream].offset;
         inputs[r] = {int(stream), offset, format & 0xFF};
     }
+    for (auto& in : inputs)
+        if (g_input_object && in.stream >= 0 && uint32_t(in.stream) < g_stream_input_count)
+            in.offset += g_stream_inputs[size_t(in.stream)].offset;
     // bytes per vertex: the override's strides, else the end of each stream's last element (inline vertices)
     std::array<uint32_t, 16> stride{};
     for (uint32_t r = 0; r < 16; r++) {
@@ -998,6 +1045,29 @@ void SelectFromSlots() {
     if (g_state.vs != cached) g_state.vs = cached;
     g_state.vs_handle = object | 1;
 }
+
+// a pushed constant or program method: loads go to the constants and the slots, a new start to the draws; false for
+// any other method
+bool ApplyProgramMethod(uint32_t m, uint32_t v) {
+    if (m >= 0x0B80 && m < 0x0C00) {  // TRANSFORM_CONSTANT at the constant slot (0x1EA4)
+        uint32_t r = g_push_constant / 4;
+        if (r < 192) std::memcpy(&g_state.vsc[r][g_push_constant % 4], &v, 4);
+        g_push_constant++;
+    } else if (m == 0x1EA4) {
+        g_push_constant = v * 4;
+    } else if (m >= 0x0B00 && m < 0x0B80) {  // TRANSFORM_PROGRAM at the load slot (0x1E9C)
+        if (g_push_slot < kProgramSlots * 4) g_slots[g_push_slot] = v;
+        g_push_slot++;
+    } else if (m == 0x1E9C) {
+        g_push_slot = v * 4;
+    } else if (m == 0x1EA0) {  // TRANSFORM_PROGRAM_START
+        g_slot_start = std::min(v, kProgramSlots - 1);
+        SelectFromSlots();
+    } else {
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 // (function, slot): the header's high word counts the instructions that follow it
@@ -1005,7 +1075,7 @@ HLE_STDCALL(D3DDevice_LoadVertexShaderProgram, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t func = a[0], slot = a[1], n = R32(func) >> 16;
     for (uint32_t i = 0; i < n * 4 && slot * 4 + i < kProgramSlots * 4; i++) g_slots[slot * 4 + i] = R32(func + 4 + i * 4);
-    if (g_slot_object || g_input_object) SelectFromSlots();
+    SelectFromSlots();
     return 0;
 }
 
@@ -1014,15 +1084,21 @@ HLE_STDCALL(D3DDevice_LoadVertexShader, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t object = a[0] & ~1u, p = object + kVsoProgram;
     if (!object) return 0;
-    RunProgramCommands(p, p + R32(object + kVsoProgramDwords) * 4, a[1] * 4);
-    if (g_slot_object || g_input_object) SelectFromSlots();
+    if (auto it = g_vs.find(a[0]); it != g_vs.end()) {
+        const auto& program = it->second->program;
+        for (size_t i = 0; i < program.size() && a[1] * 4 + i < g_slots.size(); i++) g_slots[a[1] * 4 + i] = program[i];
+    } else {
+        RunProgramCommands(p, p + R32(object + kVsoProgramDwords) * 4, a[1] * 4);
+    }
+    SelectFromSlots();
     return 0;
 }
 
-// (handle, slot): 0 keeps the layout and moves the start
+// (handle, slot): 0 keeps the layout, that of SetVertexShader's shader or format included, and moves the start
 HLE_STDCALL(D3DDevice_SelectVertexShader, 2) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t h = a[0];
+    if (!h && !g_slot_object && !g_slot_fvf) (g_state.vs_handle & 1 ? g_slot_object : g_slot_fvf) = g_state.vs_handle & ~1u;
     if (h) {
         g_slot_object = h & ~1u;
         if (XDK_CDevice_VertexShader != xdk::kUnknown) SetDev(XDK_CDevice_VertexShader, g_slot_object);
@@ -1046,8 +1122,11 @@ HLE_STDCALL(D3DDevice_SetVertexShaderInput, 3) {
     g_stream_inputs = next;
     g_stream_input_count = h ? n : 0;
     g_input_object = h & ~1u;
+    // SetStreamSource's streams, then the override's over them
+    for (uint32_t i = 0; i < 16; i++)
+        g_state.streams[i] = {R32(kStreams + i * kStreamSize + XDK_Stream_Buffer), R32(kStreams + i * kStreamSize + XDK_Stream_Stride)};
     for (uint32_t i = 0; i < g_stream_input_count; i++) g_state.streams[i] = {g_stream_inputs[i].vb, g_stream_inputs[i].stride};
-    if (g_input_object || g_slot_object) SelectFromSlots();
+    SelectFromSlots();
     return 0;
 }
 HLE_STDCALL(D3DDevice_SetShaderConstantMode, 1) {
@@ -1287,6 +1366,16 @@ namespace {
 uint32_t g_im_prim = 0, g_im_mask = 0;  // open primitive, slots it wrote
 float g_im_attr[64];                    // 16 slots of x y z w
 std::vector<float> g_im_vertices;       // every slot per vertex
+std::vector<uint32_t> g_im_array;       // or whole vertices in the bound format
+std::vector<uint16_t> g_im_indices;     // or indices into the bound streams
+
+void OpenPrimitive(uint32_t prim) {
+    g_im_prim = prim;
+    g_im_mask = 0;
+    g_im_vertices.clear();
+    g_im_array.clear();
+    g_im_indices.clear();
+}
 
 // visibility tests: depth passing pixels are counted while enabled, a report gets the count since the clear,
 // at a physical address in the first 16 MB
@@ -1296,6 +1385,21 @@ void ApplyVisibilityMethod(uint32_t m, uint32_t v) {
     if (!g_backend) return;
     if (m == gpu::kMClearReport) g_backend->ClearReport();
     if (m == gpu::kMGetReport) g_backend->GetReport(mem::VirtualFromPhysical(v & kReportAddressMask));
+}
+
+// a primitive pushed whole: its vertices inline in the bound format, or indices into the bound streams, which the
+// hardware reads without a base vertex
+void DrawPushed(uint32_t prim) {
+    if (!g_im_array.empty()) {
+        uint32_t stride = VertexBytes(), bytes = uint32_t(g_im_array.size()) * 4;
+        if (stride && bytes % stride == 0) DrawUp(prim, bytes / stride, g_im_array.data(), stride);
+        else LOG_FIRST(8, "d3d: pushed primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
+    } else if (!g_im_indices.empty() && g_backend) {
+        SyncDeferred();
+        uint32_t base = std::exchange(g_state.base_vertex, 0);
+        g_backend->Draw(g_state, prim, 0, uint32_t(g_im_indices.size()), reinterpret_cast<const uint8_t*>(g_im_indices.data()));
+        g_state.base_vertex = base;
+    }
 }
 
 // draws the open primitive: the slots it wrote are FLOAT4 inputs of the bound program, or of the fixed pipeline
@@ -1308,7 +1412,11 @@ void EndPrimitive() {
     static std::vector<float> packed;
     uint32_t prim = g_im_prim, count = uint32_t(g_im_vertices.size() / 64), handle = g_state.vs_handle;
     g_im_prim = 0;
-    if (!prim || !count) return;
+    if (!prim) return;
+    if (!count) {
+        DrawPushed(prim);
+        return;
+    }
     if (!(handle & 1) && (handle & 0xE) == 4) LOG_FIRST(1, "d3d: pretransformed immediate mode vertices are not supported");
     auto bound = g_state.vs, from = handle & 1 ? bound : nullptr;
     Made& m = made[{from.get(), g_im_mask}];
@@ -1336,8 +1444,55 @@ void EndPrimitive() {
     g_state.vs_handle = handle;
 }
 
-// reads the commands pushed since the last call: vertex data between a begin and an end is drawn, visibility tests
-// are run, the rest is skipped
+// a begin/end or vertex data method opens, feeds or draws the pushed primitive; false for any other method
+bool ApplyPrimitiveMethod(uint32_t m, uint32_t v) {
+    float f, *a = g_im_attr;
+    bool last = true;  // the slot's last component
+    std::memcpy(&f, &v, 4);
+    if (m == 0x17FC) {  // begin/end, 0 ends
+        if (v) OpenPrimitive(v);
+        else EndPrimitive();
+        return true;
+    } else if (m == 0x1818) {  // INLINE_ARRAY
+        if (g_im_prim) g_im_array.push_back(v);
+        return true;
+    } else if (m == 0x1800) {  // ARRAY_ELEMENT16, two per dword
+        if (g_im_prim) g_im_indices.insert(g_im_indices.end(), {uint16_t(v), uint16_t(v >> 16)});
+        return true;
+    } else if (m == 0x1808) {  // ARRAY_ELEMENT32
+        if (g_im_prim) g_im_indices.push_back(uint16_t(v));
+        return true;
+    } else if (m >= 0x1880 && m < 0x1900) {  // 2 floats, z = 0 and w = 1
+        a += (m - 0x1880) / 8 * 4;
+        last = (m - 0x1880) / 4 & 1;
+        a[last] = f;
+        a[2] = 0;
+        a[3] = 1;
+    } else if (m >= 0x1940 && m < 0x1980) {  // 4 bytes
+        a += (m - 0x1940) / 4 * 4;
+        for (int c = 0; c < 4; c++) a[c] = (v >> c * 8 & 0xFF) / 255.0f;
+    } else if (m >= 0x1A00 && m < 0x1B00) {  // 4 floats
+        a += (m - 0x1A00) / 16 * 4;
+        last = ((m - 0x1A00) / 4 & 3) == 3;
+        a[(m - 0x1A00) / 4 & 3] = f;
+    } else if (m >= 0x1500 && m < 0x150C) {  // position, 3 floats and w = 1
+        last = m == 0x1508;
+        a[(m - 0x1500) / 4] = f;
+        a[3] = 1;
+    } else if (m >= 0x1518 && m < 0x1528) {  // position, 4 floats
+        last = m == 0x1524;
+        a[(m - 0x1518) / 4] = f;
+    } else {
+        return false;
+    }
+    if (!g_im_prim) return true;
+    g_im_mask |= 1u << (a - g_im_attr) / 4;
+    if (a == g_im_attr && last) g_im_vertices.insert(g_im_vertices.end(), g_im_attr, g_im_attr + 64);
+    return true;
+}
+
+// reads the commands pushed since the last call: primitives are drawn, constants and programs stored, visibility
+// tests run, the rest is skipped
 void Walk(uint32_t end) {
     if (!g_walk || end < g_walk || end > g_scratch_push + g_scratch_size) return;
     for (uint32_t p = g_walk; p + 4 <= end;) {
@@ -1347,57 +1502,8 @@ void Walk(uint32_t end) {
         if ((head & 0xA0030003) || n * 4 > end - p) break;  // anything but a method header
         for (uint32_t i = 0; i < n; i++, p += 4) {
             uint32_t m = head & 0x40000000 ? method : method + i * 4, v = R32(p);
-            float f, *a = g_im_attr;
-            bool last = true;  // the slot's last component
-            std::memcpy(&f, &v, 4);
             ApplyVisibilityMethod(m, v);
-#ifdef XBE_WALK_STATS
-            {  // the methods titles push themselves, logged now and then
-                static std::map<uint32_t, uint64_t> seen;
-                static uint64_t total = 0;
-                seen[m]++;
-                if (++total % 20000 == 0 || total == 2000) {
-                    std::string list;
-                    for (auto& [k, c] : seen) list += " " + std::to_string(k) + "x" + std::to_string(c);
-                    LOGI("d3d: walked methods (decimal method x count):%s", list.c_str());
-                }
-            }
-#endif
-            if (m == 0x17FC) {  // begin/end, 0 ends
-                if (v) {
-                    g_im_prim = v;
-                    g_im_mask = 0;
-                    g_im_vertices.clear();
-                } else {
-                    EndPrimitive();
-                }
-                continue;
-            } else if (m >= 0x1880 && m < 0x1900) {  // 2 floats, z = 0 and w = 1
-                a += (m - 0x1880) / 8 * 4;
-                last = (m - 0x1880) / 4 & 1;
-                a[last] = f;
-                a[2] = 0;
-                a[3] = 1;
-            } else if (m >= 0x1940 && m < 0x1980) {  // 4 bytes
-                a += (m - 0x1940) / 4 * 4;
-                for (int c = 0; c < 4; c++) a[c] = (v >> c * 8 & 0xFF) / 255.0f;
-            } else if (m >= 0x1A00 && m < 0x1B00) {  // 4 floats
-                a += (m - 0x1A00) / 16 * 4;
-                last = ((m - 0x1A00) / 4 & 3) == 3;
-                a[(m - 0x1A00) / 4 & 3] = f;
-            } else if (m >= 0x1500 && m < 0x150C) {  // position, 3 floats and w = 1
-                last = m == 0x1508;
-                a[(m - 0x1500) / 4] = f;
-                a[3] = 1;
-            } else if (m >= 0x1518 && m < 0x1528) {  // position, 4 floats
-                last = m == 0x1524;
-                a[(m - 0x1518) / 4] = f;
-            } else {
-                continue;
-            }
-            if (!g_im_prim) continue;
-            g_im_mask |= 1u << (a - g_im_attr) / 4;
-            if (a == g_im_attr && last) g_im_vertices.insert(g_im_vertices.end(), g_im_attr, g_im_attr + 64);
+            if (!ApplyProgramMethod(m, v)) ApplyPrimitiveMethod(m, v);
         }
     }
     g_walk = end;
@@ -1414,22 +1520,16 @@ HLE_STDCALL(D3DDevice_DrawVerticesUP, 4) {
 }
 
 // BeginPush(dwords) hands out room for raw hardware commands, EndPush(end) runs what the title wrote there:
-// a primitive between two begin/end writes with its vertices inline, any other method as a simple state.
+// primitives, constants and programs, any other method as a simple state.
 HLE_STDCALL(D3DDevice_BeginPush, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_push_begin = ScratchPush(a[0] * 4);
     return g_push_begin;
 }
 
-// the constant and program load slots raw pushes carry on from, as the hardware's registers do
-static uint32_t g_push_constant = 0, g_push_slot = 0;
-
 HLE_STDCALL(D3DDevice_EndPush, 1) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     DrawStack(ctx, "push", 0);
-    constexpr uint32_t kBeginEnd = 0x17FC, kInlineArray = 0x1818;
-    static std::vector<uint32_t> vertices;
-    uint32_t prim = 0;
     for (uint32_t p = g_push_begin, end = a[0]; g_push_begin && p + 4 <= end;) {
         // count in bits 18 to 28, bit 30 keeps the method for every value
         uint32_t head = R32(p), method = head & 0x1FFC, n = (head >> 18) & 0x7FF;
@@ -1441,33 +1541,8 @@ HLE_STDCALL(D3DDevice_EndPush, 1) {
         for (uint32_t i = 0; i < n; i++, p += 4) {
             uint32_t m = head & 0x40000000 ? method : method + i * 4, v = R32(p);
             ApplyVisibilityMethod(m, v);
-            if (m == kInlineArray) {
-                if (prim) vertices.push_back(v);
-            } else if (m >= 0x0B80 && m < 0x0C00) {  // TRANSFORM_CONSTANT at the constant slot (0x1EA4)
-                uint32_t r = g_push_constant / 4;
-                if (r < 192) std::memcpy(&g_state.vsc[r][g_push_constant % 4], &v, 4);
-                g_push_constant++;
-            } else if (m == 0x1EA4) {
-                g_push_constant = v * 4;
-            } else if (m >= 0x0B00 && m < 0x0B80) {  // TRANSFORM_PROGRAM at the load slot (0x1E9C)
-                if (g_push_slot < kProgramSlots * 4) g_slots[g_push_slot] = v;
-                g_push_slot++;
-            } else if (m == 0x1E9C) {
-                g_push_slot = v * 4;
-            } else if (m == 0x1EA0) {  // TRANSFORM_PROGRAM_START
-                g_slot_start = std::min(v, kProgramSlots - 1);
-                if (g_slot_object || g_input_object) SelectFromSlots();
-            } else if (m != kBeginEnd) {
-                if (m >> 2 < g_state.simple.size()) g_state.simple[m >> 2] = v;
-            } else if (v) {
-                prim = v;
-                vertices.clear();
-            } else if (prim) {
-                uint32_t stride = VertexBytes(), bytes = uint32_t(vertices.size()) * 4;
-                if (stride && bytes % stride == 0) DrawUp(prim, bytes / stride, vertices.data(), stride);
-                else LOG_FIRST(8, "d3d: EndPush primitive %u dropped, %u bytes of vertices of %u", prim, bytes, stride);
-                prim = 0;
-            }
+            if (!ApplyProgramMethod(m, v) && !ApplyPrimitiveMethod(m, v) && m >> 2 < g_state.simple.size())
+                g_state.simple[m >> 2] = v;
         }
     }
     g_push_begin = 0;
@@ -1665,7 +1740,7 @@ HLE_STDCALL(D3DDevice_RunPushBuffer, 2) {
                 slot = v * 4;
             } else if (m == 0x1EA0) {  // TRANSFORM_PROGRAM_START
                 g_slot_start = std::min(v, kProgramSlots - 1);
-                if (g_slot_object || g_input_object) SelectFromSlots();
+                SelectFromSlots();
             } else if (m >= 0x0B80 && m < 0x0C00) {  // TRANSFORM_CONSTANT
                 uint32_t r = constant / 4;
                 if (r < 192) std::memcpy(&g_state.vsc[r][constant % 4], &v, 4);
@@ -1707,14 +1782,26 @@ HLE_STDCALL(D3DDevice_RunPushBuffer, 2) {
 // frame buffer compression tiles are the console's memory controller's business
 HLE_STDCALL(D3DDevice_SetTile, 2) { return 0; }
 
+// (index, D3DTILE of flags, memory, size, pitch, z start tag, z offset): the frame buffer memory a title wraps in its own
+// textures; CreateDevice gives tile 0 to the back buffer and 1 to the depth buffer
+HLE_STDCALL(D3DDevice_GetTile, 2) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    uint32_t tile = a[1], surface = a[0] == 0 ? g_buffers[1] : a[0] == 1 ? g_depth : 0;
+    std::memset(HostPtr(tile), 0, 24);
+    if (!surface) return 0;
+    uint32_t size = R32(surface + 16), pitch = ((size >> 24 & 0xFF) + 1) * 64, height = (size >> 12 & 0xFFF) + 1;
+    W32(tile + 4, mem::VirtualFromPhysical(R32(surface + 4)));
+    W32(tile + 8, pitch * height);
+    W32(tile + 12, pitch);
+    return 0;
+}
+
 // the library's Begin pushes the start of the primitive, here it is opened
 HLE_STDCALL(D3DDevice_Begin, 1) {
     XDK_REQUIRE("d3d", XDK_KEY(CDevice_Flags));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     Walk(Dev(kDevPush));
-    g_im_prim = a[0];
-    g_im_mask = 0;
-    g_im_vertices.clear();
+    OpenPrimitive(a[0]);
     SetDev(XDK_CDevice_Flags, Dev(XDK_CDevice_Flags) | 0x800);
     return 0;
 }

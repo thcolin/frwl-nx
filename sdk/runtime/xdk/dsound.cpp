@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include "audio/audio.h"
@@ -79,6 +80,10 @@ X86Func* Find(uint32_t guest);
 #define SYM_IDirectSoundBuffer_SetMode FFFFFF0D
 #define HAS_IDirectSoundBuffer_SetMode 0
 #endif
+#ifndef SYM_IDirectSoundBuffer_SetEG
+#define SYM_IDirectSoundBuffer_SetEG FFFFFF12
+#define HAS_IDirectSoundBuffer_SetEG 0
+#endif
 #ifndef SYM_IDirectSoundBuffer_Pause
 #define SYM_IDirectSoundBuffer_Pause FFFFFF0E
 #define HAS_IDirectSoundBuffer_Pause 0
@@ -101,10 +106,31 @@ namespace {
 constexpr uint32_t kStreamVtable = SYM(DSound_StreamVtable);  // CDirectSoundStream XMediaObject vtable
 constexpr uint32_t kStreamVtable2 = SYM(DSound_StreamVtable2);
 constexpr uint32_t kPacketPending = 0x8000000A, kFlushed = 0x80004004;  // E_PENDING, E_ABORT
+constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
 
 struct Packet {
     uint32_t data, size, completed_ptr, status_ptr, context;
     uint32_t used = 0;
+};
+
+// DSMIXBIN numbers the host mixes
+enum MixBin : uint32_t {
+    kBinFrontLeft,
+    kBinFrontRight,
+    kBinCentre,
+    kBinSub,
+    kBinBackLeft,
+    kBinBackRight,
+    kBinCrosstalk,  // 6..9: crosstalk front left, front right, back left, back right
+    kBinReverb = 11,  // the image's reverb input
+};
+constexpr uint32_t kBins = 12;
+constexpr uint32_t kSpeakerBins = 6;
+constexpr uint32_t kMaxChannels = 8;
+
+// gain of each voice channel on each mix bin
+struct Mix {
+    float bin[kMaxChannels][kBins];
 };
 
 struct Voice {
@@ -134,6 +160,8 @@ struct Voice {
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
+    Mix mix = {};  // the last block's levels, the next block ramps from them
+    bool has_mix = false;
     // ADPCM block cache
     int64_t block = -1;
     int16_t decoded[65 * 8];
@@ -152,6 +180,10 @@ std::deque<Done> g_done;
 std::condition_variable_any g_done_cv;
 thread_local std::vector<Done> t_flushed;  // run by the STREAM call that flushed them, once g_lock is let go
 std::atomic<int64_t> g_pumped{0};          // the last DirectSoundDoWork, steady ms
+// IDirectSound_SetMixBinHeadroom, a step halves the bin
+uint8_t g_bin_headroom[32] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                              1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0};
+uint32_t g_effects = 0;  // DSEFFECTIMAGEDESC of the downloaded image
 bool g_started = false;
 uint32_t g_ds = 0;
 
@@ -223,41 +255,205 @@ void Complete(Voice& v, Packet& pk, uint32_t status) {
     }
 }
 
-// the console's stereo downmix: centre, back pair and back crosstalk at -3 dB, the sub dropped
-float StereoFold(uint32_t bin) {
-    bool folded = bin == 2 || bin == 4 || bin == 5 || bin == 8 || bin == 9;
-    return folded ? 0.707f : 1.0f;
-}
+// The XDK's I3DL2 reverb as its DSP program runs it: a 24 kHz core, delays in samples at that rate
+struct Reverb {
+    struct Pole {
+        float a = 0, b = 0, z = 0;
+        float Run(float x) { return z = a * z + b * x + 1e-20f; }  // the offset keeps silence out of denormals
+    };
+    struct Line {
+        std::vector<float> s;
+        uint32_t w = 0;
+        // a delay of the whole line reads its oldest sample
+        float At(uint32_t delay) const { return s[(w + s.size() - delay % s.size()) % s.size()]; }
+        void Put(float x) {
+            s[w] = x;
+            w = (w + 1) % uint32_t(s.size());
+        }
+    };
+    struct Params {
+        uint32_t refl, tap[4], in[4], chain[8], comb[4], echo;
+        float early[4], late, diff[8], rest, cross;
+        Pole in_lp, chain_lp[3], loop_lp[4], echo_lp[2];
+    };
+    static constexpr int kLen[14] = {6000, 6000, 6000, 6000, 680, 612, 640, 720, 1392, 1684, 2044, 2476, 24000, 24000};
+    Line line[14];
+    Params now, next;
+    bool on = false, pending = false;
+    float fade = 1, held[4] = {};
+    uint32_t tick = 0;
 
-// gain of voice channel c on host left and right. A hardware voice holds two channels and owns a run of slots,
-// which alternate left and right.
-void Levels(Voice& v, float g[2][2]) {
-    static const uint8_t kFront[2] = {0, 1};
-    const uint8_t* bin = v.nbins ? v.bin : kFront;
-    uint32_t n = v.nbins ? v.nbins : 2, voices = (std::max<uint32_t>(v.channels, 1) - 1) / 2 + 1;
-    uint32_t per = std::max<uint32_t>(n / voices, 2), step = v.channels == 1 ? 1 : 2;
-    bool speakers = false;
-    for (uint32_t s = 0; s < n; s++) speakers |= bin[s] < 10 && bin[s] != 3;
-    for (uint32_t c = 0; c < 2; c++) {
-        g[c][0] = g[c][1] = 0;
-        for (uint32_t s = c; c < v.channels && s < per && s < n; s += step) {
-            uint32_t b = bin[s];
-            if (speakers && (b == 3 || b > 9)) continue;  // sub and effect sends
-            float x = Db(v.bin_mb[b]) * v.volume * v.headroom * StereoFold(b);
-            // even bins are left, odd right, 2 is the centre
-            bool left = !speakers || b == 2 || !(b & 1);
-            bool right = !speakers || b == 2 || (b & 1);
-            // slots that reach one speaker add, as on the DSP; effect sends alone play the loudest
-            if (speakers) {
-                if (left) g[c][0] += x;
-                if (right) g[c][1] += x;
-            } else {
-                g[c][0] = std::max(g[c][0], x);
-                g[c][1] = std::max(g[c][1], x);
+    Reverb() {
+        for (int i = 0; i < 14; i++) line[i].s.assign(kLen[i], 0.0f);
+    }
+    static float Lin(float mb) { return std::pow(10.0f, mb / 2000.0f); }
+    // y = a * y1 + b * x: mb millibels at 0 Hz, hf more at ref Hz
+    static Pole Design(int mb, int hf, float ref, float rate) {
+        Pole p;
+        if (mb <= -10000) return p;
+        // 1.0 is past the DSP's fractions and comes out as -1
+        p.b = mb ? Lin(float(mb)) : -1;
+        if (hf >= 0) return p;
+        p.b = Lin(float(mb));
+        float g = Lin(2.0f * hf), c = std::cos(6.2831853f * ref / rate);
+        p.a = (1 - g * c - std::sqrt(2 * g * (1 - c) - g * g * (1 - c * c))) / (1 - g);
+        p.b *= 1 - p.a;
+        return p;
+    }
+    // DSI3DL2LISTENER as 12 floats, the library's own conversion
+    void Set(const float* p) {
+        static const float kGain[4] = {0.57f, 0.52f, 0.54f, 0.6f}, kTap[4] = {0.1052f, 0.0673f, 0.1737f, 0.2404f};
+        static const float kComb[4] = {0.2469f, 0.2209f, 0.2311f, 0.2608f};
+        static const float kCombBase[4] = {0.003651f, 0.003515f, 0.003673f, 0.003946f};
+        static const float kChain[8] = {0.040023f, 0.288186f, 0.603764f, 0.851905f, 0.021224f, 0.37542f, 0.623583f, 0.759229f};
+        static const float kSign[8] = {1, -1, -1, 1, 1, 1, -1, -1};
+        static const int kInput[4] = {0, 58, 134, 232};
+        auto al = [](int n) { return (n + 1) & ~3; };
+        // taps are read in blocks of 4 samples, 16 back at least
+        auto tap = [](int n) { return uint32_t(std::max((n + 3) & ~3, 16)); };
+        float decay = std::max(p[3], 0.1f), ratio = std::max(p[4], 0.1f), d = std::clamp(p[9] * 0.01f, 0.0f, 1.0f);
+        float sc = std::clamp((2 - p[10] * 0.01f) * (decay - 1) * 5, 1.0f, 60.0f);
+        float f = sc >= 2.5f ? 1.0f : (sc - 0.8f) * 0.5882353f;
+        // a loop of n samples loses 60 dB in the decay time, high frequencies sooner by the ratio
+        auto loop = [&](int n) {
+            float x = n / 24000.0f / decay * -6000.0f;
+            int lf = int(x), hf = int(ratio < 1 ? x / ratio : x);
+            return Design(lf, hf - lf, p[11], 24000);
+        };
+        Params q;
+        q.in_lp = Design(0, int(p[1]), p[11], 48000);
+        int refl = al(int(p[6] * 24000)), rev = int(p[8] * 24000), echo = int(f * 24000), prev = 0;
+        q.refl = tap(refl);
+        q.late = Lin(p[7] + p[0]);
+        for (int k = 0; k < 4; k++) {
+            q.early[k] = Lin(p[5] + p[0]) * kGain[k];
+            q.tap[k] = tap(refl + al(int(rev * kTap[k])));
+            q.in[k] = tap(refl + al(rev) + kInput[k]);
+            q.comb[k] = tap(std::min(al(int((p[8] * kComb[k] + kCombBase[k]) * 24000)), kLen[4 + k] - 1));
+            q.loop_lp[k] = loop(kLen[8 + k]);
+            // echo times count from the input, a stage of the chain holds 250 ms
+            int a = al(int(f * kChain[k] * 24000)), b = al(int(f * kChain[4 + k] * 24000)), m = std::max(a, b) - prev;
+            float r = m > 5999 ? 5999.0f / m : 0;
+            q.chain[k * 2] = tap(r ? al(int((a - prev) * r)) : a - prev);
+            q.chain[k * 2 + 1] = tap(r ? al(int((b - prev) * r)) : b - prev);
+            prev = b;
+        }
+        q.echo = tap(std::min(al(echo), 23999));
+        for (int k = 0; k < 3; k++) q.chain_lp[k] = loop(echo >> 2);
+        q.echo_lp[0] = q.echo_lp[1] = loop(echo);
+        for (int k = 0; k < 8; k++) q.diff[k] = d * kSign[k];
+        q.rest = d > 0 ? 1 - d : -1;
+        q.cross = 0.2f * d;
+        // a change fades out, swaps, fades in
+        (on ? next : now) = q;
+        pending = on;
+        on = true;
+    }
+    // one 24 kHz sample in, front left, front right, back left, back right out
+    void Frame(float x, float o[4]) {
+        static const float kFeed[4] = {-0.4f, 0.4f, -0.4f, -0.4f};
+        Params& q = now;
+        Line* l = line;
+        float t = l[0].At(q.refl), e[4], in[4], c[8], u[4], sum = 0;
+        for (int k = 0; k < 4; k++) {
+            e[k] = t + l[0].At(q.tap[k]) + kFeed[k] * l[4 + k].At(q.comb[k]);
+            in[k] = l[0].At(q.in[k]);
+            c[k * 2] = l[k].At(q.chain[k * 2]);
+            c[k * 2 + 1] = l[k].At(q.chain[k * 2 + 1]);
+        }
+        // the echoes, front and back
+        float sa = c[1] + c[2] + c[4] + c[7], sb = c[0] + c[3] + c[5] + c[6];
+        float ea = q.rest * sa + l[12].At(q.echo), eb = q.rest * sb + l[13].At(q.echo);
+        for (int j = 0; j < 4; j++)
+            sum += u[j] = l[8 + j].At(0) + q.diff[j * 2] * in[j & 1 ? 2 : 0] + q.diff[j * 2 + 1] * in[j & 1 ? 3 : 1];
+        for (int j = 0; j < 4; j++) {
+            o[j] = q.early[j] * e[j] + q.late * u[j] + q.late * 0.5f * (j < 2 ? ea : eb);
+            l[4 + j].Put(e[j]);
+            l[8 + j].Put(q.loop_lp[j].Run(u[j] - 0.5f * sum + q.cross * (sa + sb)));
+        }
+        l[0].Put(x);
+        for (int k = 0; k < 3; k++) l[k + 1].Put(q.chain_lp[k].Run(c[k * 2 + 1]));
+        l[12].Put(q.echo_lp[0].Run(ea));
+        l[13].Put(q.echo_lp[1].Run(eb));
+    }
+    // adds the reverb of the send bin to the crosstalk bins, front left, front right, back left, back right
+    void Run(float* bins, uint32_t frames) {
+        for (uint32_t i = 0; on && i < frames; i++) {
+            float* b = bins + i * kBins;
+            float x = now.in_lp.Run(b[kBinReverb] * 0.5f);
+            if (!(tick++ & 1)) {
+                if (pending && (fade -= 1 / 128.0f) <= 0) {
+                    now = next;
+                    pending = false;
+                    fade = 0;
+                } else if (!pending) {
+                    fade = std::min(fade + 1 / 128.0f, 1.0f);
+                }
+                float o[4];
+                Frame(x, o);
+                for (int k = 0; k < 4; k++) held[k] = o[k] * fade;
             }
+            for (int k = 0; k < 4; k++) b[kBinCrosstalk + k] += held[k];
         }
     }
-    if (!v.is3d || v.mode == 2) return;
+} g_reverb;
+
+// The image's crosstalk effect: each side of a pair takes the other side's output 11 samples back, low passed
+struct Crosstalk {
+    static constexpr int kDelay = 11;
+    static constexpr float kPole = 0.924f;   // 0x7645A1
+    static constexpr float kFeed = -0.0585f;  // 0xF88313
+    float line[2][kDelay] = {};
+    float lp[2] = {};
+    int at = 0;
+
+    void Run(float& left, float& right) {
+        lp[0] = kPole * lp[0] + kFeed * line[1][at];
+        lp[1] = kPole * lp[1] + kFeed * line[0][at];
+        left += lp[0];
+        right += lp[1];
+        line[0][at] = left;
+        line[1][at] = right;
+        at = (at + 1) % kDelay;
+    }
+} g_crosstalk[2];
+
+// The library gives every hardware voice (two channels) a run of n / voices slots and silences the slots of the
+// other voices. A stereo voice plays its left channel on even slots and its right on odd ones.
+uint32_t ChannelOfSlot(const Voice& v, uint32_t voice, uint32_t slot) {
+    uint32_t voice_channels = std::min<uint32_t>(v.channels - voice * 2, 2);
+    return voice * 2 + slot % voice_channels;
+}
+
+Mix SlotLevels(const Voice& v) {
+    // no mix bins given: two speakers in order for every hardware voice
+    static const uint8_t kSpeakers[kSpeakerBins] = {0, 1, 2, 3, 4, 5};
+    uint32_t voices = (v.channels - 1) / 2 + 1;
+    const uint8_t* bin = v.nbins ? v.bin : kSpeakers;
+    uint32_t n = v.nbins ? v.nbins : std::min(voices * 2, kSpeakerBins);
+    uint32_t per = n / voices;
+    Mix m = {};
+    for (uint32_t k = 0; k < voices; k++) {
+        for (uint32_t s = k * per; s < (k + 1) * per; s++) {
+            uint32_t c = ChannelOfSlot(v, k, s);
+            uint32_t b = bin[s];
+            if (c >= kMaxChannels || b >= kBins) continue;
+            float level = Db(v.bin_mb[b]) * v.volume * v.headroom;
+            m.bin[c][b] += std::ldexp(level, -g_bin_headroom[b]);
+        }
+    }
+    return m;
+}
+
+// gain of a bin of a 3D voice: the centre, sub and reverb take distance alone, even bins are left, odd right
+float PanGain(uint32_t b, float att, float left, float right) {
+    if (b == kBinCentre || b == kBinSub || b == kBinReverb) return att;
+    if (b & 1) return right;
+    return left;
+}
+
+// distance and the crude left/right pan of a 3D voice
+void Apply3D(const Voice& v, Mix& m) {
     bool rel = v.mode == 1;  // the position is already in listener space
     float d[3] = {v.p[0], v.p[1], v.p[2]};
     for (int i = 0; i < 3 && !rel; i++) d[i] -= g_listener[i];
@@ -276,9 +472,37 @@ void Levels(Voice& v, float g[2][2]) {
                       g_top[0] * g_front[1] - g_top[1] * g_front[0]};
     float side = rel ? d[0] : d[0] * right[0] + d[1] * right[1] + d[2] * right[2];
     float pan = dist > 1e-3f ? side / dist : 0.0f;
-    for (int c = 0; c < 2; c++) {
-        g[c][0] *= att * std::min(1.0f, 1.0f - pan);
-        g[c][1] *= att * std::min(1.0f, 1.0f + pan);
+    float left_gain = att * std::min(1.0f, 1.0f - pan);
+    float right_gain = att * std::min(1.0f, 1.0f + pan);
+    for (uint32_t c = 0; c < kMaxChannels; c++) {
+        for (uint32_t b = 0; b < kBins; b++) m.bin[c][b] *= PanGain(b, att, left_gain, right_gain);
+    }
+}
+
+Mix Levels(const Voice& v) {
+    Mix m = SlotLevels(v);
+    if (v.is3d && v.mode != 2) Apply3D(v, m);
+    // a sound placed at NaN goes silent alone; its NaN gain would silence the whole mix
+    for (auto& channel : m.bin) {
+        for (float& gain : channel) {
+            if (!std::isfinite(gain)) gain = 0;
+        }
+    }
+    return m;
+}
+
+// levels follow the game once a frame: stepped per block, a fast turn clicks
+Mix RampStep(const Mix& from, const Mix& to, uint32_t frames) {
+    Mix step;
+    for (uint32_t c = 0; c < kMaxChannels; c++) {
+        for (uint32_t b = 0; b < kBins; b++) step.bin[c][b] = (to.bin[c][b] - from.bin[c][b]) / float(frames);
+    }
+    return step;
+}
+
+void UpdateMix(Voice& v, const Mix& step, uint32_t channels) {
+    for (uint32_t c = 0; c < channels; c++) {
+        for (uint32_t b = 0; b < kBins; b++) v.mix.bin[c][b] += step.bin[c][b];
     }
 }
 
@@ -288,73 +512,156 @@ void Deactivate(Voice& v) {
     if (v.active) v.active = v.paused = v.ending = false;
 }
 
+// where a frame and the one after it are read from, for interpolation
+struct Cursor {
+    uint32_t data;
+    uint32_t f;
+    uint32_t next_data;
+    uint32_t next_f;
+};
+
+// the stream's frame at its position, none once its packets ran out
+std::optional<Cursor> StreamFrame(Voice& v) {
+    uint32_t f = uint32_t(v.pos);
+    while (!v.packets.empty() && f >= FramesOf(v, v.packets.front().size)) {
+        Packet pk = v.packets.front();
+        v.packets.pop_front();
+        pk.used = pk.size;
+        Complete(v, pk, 0);
+        v.pos -= FramesOf(v, pk.size);
+        f = uint32_t(v.pos);
+    }
+    if (v.packets.empty()) {
+        v.pos = 0;
+        if (v.ending) Deactivate(v);
+        return std::nullopt;
+    }
+    Packet& pk = v.packets.front();
+    Cursor at = {pk.data, f, pk.data, f};
+    if (f + 1 < FramesOf(v, pk.size)) {
+        at.next_f = f + 1;
+    } else if (v.packets.size() > 1) {
+        at.next_data = v.packets[1].data;
+        at.next_f = 0;
+    }
+    return at;
+}
+
+// the buffer's frame at its position, none once it stopped
+std::optional<Cursor> BufferFrame(Voice& v) {
+    uint32_t f = uint32_t(v.pos);
+    uint32_t start = v.looping ? FramesOf(v, v.loop_start) : 0;
+    uint32_t end = FramesOf(v, v.looping ? v.loop_start + v.loop_len : v.play_len);
+    if (f >= end) {
+        if (!v.looping || end <= start) {
+            v.playing = false;
+            v.pos = 0;
+            return std::nullopt;
+        }
+        v.pos = start + std::fmod(v.pos - start, double(end - start));
+        f = uint32_t(v.pos);
+    }
+    if (!v.data) return std::nullopt;
+    uint32_t base = v.data + v.play_start;
+    Cursor at = {base, f, base, f};
+    if (f + 1 < end) {
+        at.next_f = f + 1;
+    } else if (v.looping) {
+        at.next_f = start;
+    }
+    return at;
+}
+
+// adds the voice to the bins, frames of kBins interleaved
+void MixVoice(Voice& v, float* bins, uint32_t frames) {
+    Mix target = Levels(v);
+    if (!v.has_mix) v.mix = target;
+    v.has_mix = true;
+    Mix step = RampStep(v.mix, target, frames);
+    uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
+    double rate = double(v.freq ? v.freq : v.rate) / audio::kRate;
+    for (uint32_t i = 0; i < frames; i++) {
+        std::optional<Cursor> at = v.stream ? StreamFrame(v) : BufferFrame(v);
+        if (!at) break;
+        float t = float(v.pos - uint32_t(v.pos));
+        float x[kMaxChannels];
+        for (uint32_t c = 0; c < channels; c++) x[c] = Sample(v, at->data, at->f, c);
+        for (uint32_t c = 0; c < channels; c++) x[c] += (Sample(v, at->next_data, at->next_f, c) - x[c]) * t;
+        UpdateMix(v, step, channels);
+        float* to = bins + i * kBins;
+        for (uint32_t c = 0; c < channels; c++) {
+            for (uint32_t b = 0; b < kBins; b++) to[b] += x[c] * v.mix.bin[c][b];
+        }
+        v.pos += rate;
+    }
+    v.mix = target;
+}
+
+// DSEFFECTIMAGEDESC: count, scratch size, then per effect {pointer, size} of its code, state, Y memory and scratch
+constexpr uint32_t kDescEffects = 8;
+constexpr uint32_t kDescEntry = 32;
+constexpr uint32_t kEntryState = 8;
+constexpr uint32_t kEntryStateSize = 12;
+
+struct EffectState {
+    uint32_t at;
+    uint32_t bytes;
+};
+
+// state of an effect of the downloaded image, at 0 when there is none
+EffectState StateOf(uint32_t effect) {
+    if (!g_effects || effect >= R32(g_effects)) return {0, 0};
+    uint32_t entry = g_effects + kDescEffects + effect * kDescEntry;
+    return {R32(entry + kEntryState), R32(entry + kEntryStateSize)};
+}
+
+// Effects 2..5 of the image (dsstdfx) scale crosstalk bins 6..9 by two gains each into the crosstalk effect
+float ReturnGain(uint32_t k) {
+    constexpr uint32_t kReturnEffect = 2;
+    constexpr uint32_t kGainOffset = 8 * 4;  // words 8 and 9, 24 bit fractions
+    EffectState state = StateOf(kReturnEffect + k);
+    if (!state.at || state.bytes < kGainOffset + 8) return 1.0f;
+    float first = float(int32_t(R32(state.at + kGainOffset) << 8));
+    float second = float(int32_t(R32(state.at + kGainOffset + 4) << 8));
+    return (first + second) / 2147483648.0f;
+}
+
+// the crosstalk bins through the image's return gains and crosstalk effect onto the front and back speakers
+void MixCrosstalk(float* bins, uint32_t frames) {
+    static const uint32_t kSpeaker[4] = {kBinFrontLeft, kBinFrontRight, kBinBackLeft, kBinBackRight};
+    float gain[4];
+    for (uint32_t k = 0; k < 4; k++) gain[k] = ReturnGain(k);
+    for (uint32_t i = 0; i < frames; i++) {
+        float* b = bins + i * kBins;
+        float x[4];
+        for (uint32_t k = 0; k < 4; k++) x[k] = b[kBinCrosstalk + k] * gain[k];
+        g_crosstalk[0].Run(x[0], x[1]);
+        g_crosstalk[1].Run(x[2], x[3]);
+        for (uint32_t k = 0; k < 4; k++) b[kSpeaker[k]] += x[k];
+    }
+}
+
+// the console's stereo downmix: centre and back pair at -3 dB, the sub dropped
+void WriteStereo(const float* bins, float* out, uint32_t frames) {
+    constexpr float kFold = 0.707f;
+    for (uint32_t i = 0; i < frames; i++, bins += kBins, out += 2) {
+        float centre = bins[kBinCentre] * kFold;
+        out[0] = std::clamp(bins[kBinFrontLeft] + centre + bins[kBinBackLeft] * kFold, -1.0f, 1.0f);
+        out[1] = std::clamp(bins[kBinFrontRight] + centre + bins[kBinBackRight] * kFold, -1.0f, 1.0f);
+    }
+}
+
 void Render(float* out, uint32_t frames) {
-    std::memset(out, 0, frames * 2 * sizeof(float));
+    static std::vector<float> bins;  // the output thread alone renders
+    bins.assign(frames * kBins, 0.0f);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
-        float g[2][2];
-        Levels(v, g);
-        uint32_t base = v.data + v.play_start;
-        double step = double(v.freq ? v.freq : v.rate) / audio::kRate;
-        for (uint32_t i = 0; i < frames; i++) {
-            uint32_t f = uint32_t(v.pos);
-            float a, b, a1, b1;  // this frame and the next, interpolated between
-            if (v.stream) {
-                while (!v.packets.empty() && f >= FramesOf(v, v.packets.front().size)) {
-                    Packet pk = v.packets.front();
-                    v.packets.pop_front();
-                    pk.used = pk.size;
-                    Complete(v, pk, 0);
-                    v.pos -= FramesOf(v, pk.size);
-                    f = uint32_t(v.pos);
-                }
-                if (v.packets.empty()) {
-                    v.pos = 0;
-                    if (v.ending) Deactivate(v);
-                    break;
-                }
-                Packet& pk = v.packets.front();
-                a = Sample(v, pk.data, f, 0);
-                b = Sample(v, pk.data, f, 1);
-                if (f + 1 < FramesOf(v, pk.size)) {
-                    a1 = Sample(v, pk.data, f + 1, 0);
-                    b1 = Sample(v, pk.data, f + 1, 1);
-                } else if (v.packets.size() > 1) {
-                    a1 = Sample(v, v.packets[1].data, 0, 0);
-                    b1 = Sample(v, v.packets[1].data, 0, 1);
-                } else {
-                    a1 = a;
-                    b1 = b;
-                }
-            } else {
-                uint32_t start = v.looping ? FramesOf(v, v.loop_start) : 0;
-                uint32_t end = FramesOf(v, v.looping ? v.loop_start + v.loop_len : v.play_len);
-                if (f >= end) {
-                    if (!v.looping || end <= start) {
-                        v.playing = false;
-                        v.pos = 0;
-                        break;
-                    }
-                    v.pos = start + std::fmod(v.pos - start, double(end - start));
-                    f = uint32_t(v.pos);
-                }
-                if (!v.data) break;
-                a = Sample(v, base, f, 0);
-                b = Sample(v, base, f, 1);
-                uint32_t next = f + 1 < end ? f + 1 : v.looping ? start : f;
-                a1 = Sample(v, base, next, 0);
-                b1 = Sample(v, base, next, 1);
-            }
-            float t = float(v.pos - f);
-            a += (a1 - a) * t;
-            b += (b1 - b) * t;
-            out[i * 2] += a * g[0][0] + b * g[1][0];
-            out[i * 2 + 1] += a * g[0][1] + b * g[1][1];
-            v.pos += step;
-        }
+        MixVoice(v, bins.data(), frames);
     }
-    for (uint32_t i = 0; i < frames * 2; i++) out[i] = std::clamp(out[i], -1.0f, 1.0f);
+    g_reverb.Run(bins.data(), frames);
+    MixCrosstalk(bins.data(), frames);
+    WriteStereo(bins.data(), out, frames);
 }
 
 int64_t NowMs() { return kernel::GuestNs() / 1000000; }
@@ -462,7 +769,7 @@ static void AuditExports() {
         SYM(IDirectSound_DownloadEffectsImage), SYM(IDirectSound_GetEffectData), SYM(IDirectSound_CommitEffectData),
         SYM(IDirectSound_GetOutputLevels), SYM(IDirectSoundBuffer_SetPlayRegion), SYM(IDirectSoundBuffer_SetAllParameters),
         SYM(IDirectSoundBuffer_SetFormat), SYM(IDirectSoundBuffer_SetOutputBuffer), SYM(IDirectSoundBuffer_SetRolloffCurve),
-        SYM(IDirectSoundBuffer_StopEx),
+        SYM(IDirectSoundBuffer_StopEx), SYM(IDirectSoundBuffer_Pause), SYM(IDirectSoundBuffer_SetEG),
         SYM(XAudioDownloadEffectsImage), SYM(DirectSoundCreateBuffer), SYM(IDirectSound_CreateSoundBuffer),
         SYM(IDirectSoundBuffer_Release), SYM(IDirectSoundBuffer_Unlock), SYM(IDirectSoundBuffer_SetBufferData),
         SYM(IDirectSoundBuffer_Play), SYM(IDirectSoundBuffer_Stop), SYM(IDirectSoundBuffer_SetLoopRegion),
@@ -517,15 +824,37 @@ HLE_STDCALL(IDirectSound_GetSpeakerConfig, 2) {
     W32(a[1], 0);  // DSSPEAKER_STEREO
     return 0;
 }
-HLE_STDCALL(IDirectSound_SetEffectData, 6) { return 0; }
+// (this, effect, offset, data, size, flags): writes the effect's state
+HLE_STDCALL(IDirectSound_SetEffectData, 6) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    EffectState state = StateOf(a[1]);
+    if (!state.at || !a[3] || a[2] > state.bytes || a[4] > state.bytes - a[2]) return kInvalidCall;
+    std::memcpy(HostPtr(state.at + a[2]), HostPtr(a[3]), a[4]);
+    return 0;
+}
 HLE_STDCALL(IDirectSound_EnableHeadphones, 2) { return 0; }
-HLE_STDCALL(IDirectSound_SetMixBinHeadroom, 3) { return 0; }
+// (this, mix bin, headroom)
+HLE_STDCALL(IDirectSound_SetMixBinHeadroom, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (a[1] < 32) g_bin_headroom[a[1]] = a[2] & 7;
+    return 0;
+}
 HLE_STDCALL(IDirectSound_CommitDeferredSettings, 1) { return 0; }
 HLE_STDCALL(IDirectSound_SetDopplerFactor, 3) { return 0; }
 HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) { return 0; }
 HLE_STDCALL(IDirectSound_SetDistanceFactor, 3) { return 0; }
 HLE_STDCALL(IDirectSound_SetVelocity, 5) { return 0; }
-HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) { return 0; }
+// (this, DSI3DL2LISTENER, apply): room, room HF, reflections and reverb are integers
+HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
+    float p[12];
+    for (int i = 0; i < 12; i++) {
+        uint32_t v = R32(a[1] + i * 4);
+        p[i] = i < 2 || i == 5 || i == 7 ? float(int32_t(v)) : F32(v);
+    }
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_reverb.Set(p);
+    return 0;
+}
 HLE_STDCALL(IDirectSound_SetPosition, 5) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (int i = 0; i < 3; i++) g_listener[i] = F32(a[1 + i]);
@@ -557,8 +886,15 @@ HLE_STDCALL(IDirectSound_SynchPlayback, 1) {
     return 0;
 }
 
-// Effects run on the console's DSP and are not reproduced.
-// the descriptor keeps the image's effect list so the title finds its indices, every segment points at zeroed memory
+// segment 1 of an effect is its state, the image holds it plain
+static void CopyState(const std::vector<uint8_t>& img, int segment, uint32_t offset, uint32_t size, uint32_t seg) {
+    constexpr int kStateSegment = 1;
+    bool inside = offset <= img.size() && size <= img.size() - offset;
+    if (segment == kStateSegment && inside) std::memcpy(HostPtr(seg), img.data() + offset, size);
+}
+
+// Effects run on the console's DSP, of those the I3DL2 reverb and the crosstalk effect are reproduced.
+// the descriptor keeps the image's effect list so the title finds its indices, state segments hold the image's state
 static uint32_t EffectsDesc(const std::vector<uint8_t>& img, const char* name) {
     XDK_REQUIRE("dsound", XDK_KEY(EffectsImage_Skip0), XDK_KEY(EffectsImage_Skip1), XDK_KEY(EffectsImage_Desc));
     auto u32 = [&](size_t o) { uint32_t v = 0; if (o + 4 <= img.size()) std::memcpy(&v, &img[o], 4); return v; };
@@ -575,10 +911,13 @@ static uint32_t EffectsDesc(const std::vector<uint8_t>& img, const char* name) {
             uint32_t size = u32(m + k * 8 + 4);
             uint32_t seg = mem::AllocSystem(std::max(size, 0x40u));
             std::memset(HostPtr(seg), 0, std::max(size, 0x40u));
+            CopyState(img, k, u32(m + k * 8), size, seg);
             W32(d + k * 8, seg);
             W32(d + k * 8 + 4, size);
         }
     }
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_effects = desc;
     return desc;
 }
 
@@ -603,9 +942,12 @@ HLE_STDCALL(IDirectSound_DownloadEffectsImage, 5) {
     if (a[4]) W32(a[4], desc);
     return 0;
 }
-// (this, effect, offset, data, size): SetEffectData keeps nothing, so effect memory reads as zero
+// (this, effect, offset, data, size): reads the effect's state
 HLE_STDCALL(IDirectSound_GetEffectData, 5) {
-    if (a[3]) std::memset(HostPtr(a[3]), 0, a[4]);
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    EffectState state = StateOf(a[1]);
+    if (!state.at || !a[3] || a[2] > state.bytes || a[4] > state.bytes - a[2]) return kInvalidCall;
+    std::memcpy(HostPtr(a[3]), HostPtr(state.at + a[2]), a[4]);
     return 0;
 }
 HLE_STDCALL(IDirectSound_CommitEffectData, 1) { return 0; }
@@ -654,6 +996,7 @@ BUFFER(SetBufferData, 3) {
     return 0;
 }
 BUFFER(Play, 4) {
+    v.has_mix = false;  // a new sound does not ramp from the last one's levels
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
@@ -669,9 +1012,11 @@ BUFFER(StopEx, 4) {
     v.playing = false;
     return 0;
 }
+// envelopes are not played
+BUFFER(SetEG, 2) { return 0; }
 // (this, start, length) in bytes, 0 length plays to the end. The loop becomes the whole region.
 BUFFER(SetPlayRegion, 3) {
-    if (a[1] > v.bytes || a[2] > v.bytes - a[1]) return 0x88780032u;  // DSERR_INVALIDCALL
+    if (a[1] > v.bytes || a[2] > v.bytes - a[1]) return kInvalidCall;
     v.play_start = a[1];
     v.play_len = v.loop_len = a[2] ? a[2] : v.bytes - a[1];
     v.loop_start = 0;
@@ -680,7 +1025,7 @@ BUFFER(SetPlayRegion, 3) {
     return 0;
 }
 BUFFER(SetLoopRegion, 3) {
-    if (a[1] > v.play_len || a[2] > v.play_len - a[1]) return 0x88780032u;
+    if (a[1] > v.play_len || a[2] > v.play_len - a[1]) return kInvalidCall;
     v.loop_start = a[1];
     v.loop_len = a[2] ? a[2] : v.play_len - a[1];
     return 0;
@@ -873,6 +1218,7 @@ STREAM(Process, 3) {
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
     if (pk.status_ptr) W32(pk.status_ptr, kPacketPending);
     v.packets.push_back(pk);
+    if (!v.active) v.has_mix = false;
     v.active = true;
     v.ending = false;
     return 0;
