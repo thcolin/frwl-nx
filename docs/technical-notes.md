@@ -247,4 +247,4 @@ The harness's pictures have three faults of their own:
 
 - After a `REFAT` frame, OpenGL's pictures are wrong: the CPU renderer wrote into the game's memory.
 - The CPU renderer ignores the fixed pipeline's lights and the smaller levels of textures: some objects come out white.
-- llvmpipe cuts the red curtain of a failed mission at an angle. The console's was not looked at.
+- llvmpipe cuts the red curtain of a failed mission at an angle. On the console it is straight.
