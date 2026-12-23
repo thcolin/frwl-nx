@@ -1,5 +1,28 @@
-game/
+# données du jeu et code généré depuis le jeu : jamais dans git
+/assets/
+/generated/
+/out/
+/build/
+/build-*/
+/build-*.log
+/game/
+/runs/
 *.iso
 *.xiso
 *.7z
-build/
+*.xbe
+*.nro
+*.elf
+*.map
+*.o
+
+# fichiers écrits à l'exécution
+settings.toml
+settings.ini
+/logs/
+/hdd/
+__pycache__/
+
+.vscode/
+.idea/
+.DS_Store
