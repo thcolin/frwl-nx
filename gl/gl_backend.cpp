@@ -570,7 +570,7 @@ struct Perf {
     double d_setup = 0, d_tex = 0, d_prog = 0, d_state = 0, d_consts = 0, d_bind = 0;
     double t_feedback = 0, t_guest = 0;  // of the textures' checks: copies of the target drawn into, guest textures
     uint64_t feedbacks = 0;
-    uint64_t draws = 0, verts = 0, texups = 0, texup_bytes = 0, newtex = 0, programs = 0, syncs = 0, targets = 0, reports = 0;
+    uint64_t draws = 0, verts = 0, texups = 0, texup_bytes = 0, newtex = 0, programs = 0, syncs = 0, targets = 0, reused = 0, reports = 0;
     uint64_t hitches = 0, warmed = 0, zcolours = 0;
     double gpu = 0;          // the GPU's own time for the frames measured (timer queries), and how many
     uint64_t gpu_frames = 0;
@@ -823,6 +823,7 @@ private:
     uint64_t SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const;
     Target* FindTarget(const Surface& s, bool depth);
     Target* EnsureTarget(const Surface& s, bool depth);
+    void DeleteTarget(GLuint tex, GLuint fb);
     bool TargetStale(uint32_t data) const;
     void UploadTarget(Target& t, const Surface& s);
     GLuint Framebuffer(const Target* rt, const Target* ds);
@@ -929,6 +930,16 @@ private:
     bool raw_probe_ = false;  // GLPROBE_RAW's draw
     uint32_t guest_w_ = 640, guest_h_ = 480;
     std::unordered_map<uint64_t, Target> targets_;
+    // The textures of targets made again at another size, for the next target of theirs. The title draws at one address
+    // as 128x128 then as 640x480 in every frame, and a new texture is dear on the Switch: Mesa asks the system for its
+    // memory, clears it uncached, and waits for the GPU to be done with the one it frees.
+    struct Spare {
+        GLuint tex, fb;
+        uint32_t w, h;
+        bool depth;
+    };
+    static constexpr size_t kSpares = 8;
+    std::vector<Spare> spares_;
     std::unordered_map<uint32_t, uint64_t> target_used_;
     std::map<std::pair<GLuint, GLuint>, GLuint> fbos_;
     std::unordered_map<uint64_t, Tex> textures_;
@@ -1086,17 +1097,12 @@ Target* GlBackend::EnsureTarget(const Surface& s, bool depth) {
     if (it != targets_.end() && it->second.gw == gw && it->second.gh == gh) return &it->second;
     if (it != targets_.end()) {  // resized: made again
         if (bound_rt_ == &it->second || bound_ds_ == &it->second) bound_rt_ = bound_ds_ = nullptr;
-        for (auto f = fbos_.begin(); f != fbos_.end();) {
-            if (f->first.first == it->second.tex || f->first.second == it->second.tex) {
-                glDeleteFramebuffers(1, &f->second);
-                f = fbos_.erase(f);
-            } else {
-                ++f;
-            }
-        }
-        glDeleteTextures(1, &it->second.tex);
-        if (it->second.fb) glDeleteTextures(1, &it->second.fb);
+        spares_.push_back(Spare{it->second.tex, it->second.fb, it->second.w, it->second.h, it->second.depth});
         targets_.erase(it);
+        if (spares_.size() > kSpares) {
+            DeleteTarget(spares_.front().tex, spares_.front().fb);
+            spares_.erase(spares_.begin());
+        }
     }
     Target t;
     t.depth = depth;
@@ -1113,16 +1119,24 @@ Target* GlBackend::EnsureTarget(const Surface& s, bool depth) {
     }
     if (!t.pitch) t.pitch = (gw * 4 + 63) & ~63u;
     t.bytes = t.pitch * gh;
-    glGenTextures(1, &t.tex);
-    glBindTexture(GL_TEXTURE_2D, t.tex);
-    if (depth) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(t.w), GLsizei(t.h), 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+    auto spare = std::find_if(spares_.begin(), spares_.end(), [&](const Spare& p) { return p.w == t.w && p.h == t.h && p.depth == depth; });
+    if (spare != spares_.end()) {
+        t.tex = spare->tex;
+        t.fb = spare->fb;
+        spares_.erase(spare);
+        perf_.reused++;
     } else {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(t.w), GLsizei(t.h), 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
+        glGenTextures(1, &t.tex);
+        glBindTexture(GL_TEXTURE_2D, t.tex);
+        if (depth) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(t.w), GLsizei(t.h), 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(t.w), GLsizei(t.h), 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
+        }
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        perf_.targets++;
     }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     cache_.Forget();
-    perf_.targets++;
     t.epoch = DirtyEpoch(data);
     t.sig = MemSig(data, t.bytes);
     Target& ref = targets_[key] = std::move(t);
@@ -1143,6 +1157,20 @@ Target* GlBackend::EnsureTarget(const Surface& s, bool depth) {
     }
     bound_rt_ = bound_ds_ = nullptr;
     return &ref;
+}
+
+// a target's textures and every framebuffer made with them
+void GlBackend::DeleteTarget(GLuint tex, GLuint fb) {
+    for (auto f = fbos_.begin(); f != fbos_.end();) {
+        if (f->first.first == tex || f->first.second == tex) {
+            glDeleteFramebuffers(1, &f->second);
+            f = fbos_.erase(f);
+        } else {
+            ++f;
+        }
+    }
+    glDeleteTextures(1, &tex);
+    if (fb) glDeleteTextures(1, &fb);
 }
 
 GLuint GlBackend::Framebuffer(const Target* rt, const Target* ds) {
@@ -2237,12 +2265,12 @@ void GlBackend::LogPerf() {
         LOGI("perf: the GPU %.1f ms a frame (from swap to swap, its waits for the CPU's commands counted)", p.gpu / double(p.gpu_frames));
     LOGI("perf: %.1f fps, %.1f ms/frame: draws %.1f (assemble %.1f, textures %.1f, shaders %.1f, submit %.1f), clear %.1f, "
          "sync %.1f, reports %.1f, present %.1f, swap %.1f, warm-up %.1f | per frame %.0f draws %.0fk verts %.1f tex uploads "
-         "%.2f MB %.1f reports | %llu new textures %llu programs (%llu built ahead) %llu targets %llu read-backs %llu hitches "
+         "%.2f MB %.1f reports | %llu new textures %llu programs (%llu built ahead) %llu targets (%llu more from spare textures) %llu read-backs %llu hitches "
          "in %.0f s",
          n * 1000 / el, el / n, p.draw / n, p.assemble / n, p.textures / n, p.shaders / n, p.submit / n, p.clear / n, p.sync / n,
          p.report / n, p.present / n, p.swap / n, p.warm / n, p.draws / n, p.verts / n / 1000, p.texups / n,
          p.texup_bytes / n / 1048576.0, p.reports / n, (unsigned long long)p.newtex, (unsigned long long)p.programs,
-         (unsigned long long)p.warmed, (unsigned long long)p.targets, (unsigned long long)p.syncs, (unsigned long long)p.hitches,
+         (unsigned long long)p.warmed, (unsigned long long)p.targets, (unsigned long long)p.reused, (unsigned long long)p.syncs, (unsigned long long)p.hitches,
          el / 1000);
     // with the render thread: the title's thread, recording the draws, waiting for the render thread, and the rest:
     // the game's own work
@@ -2483,6 +2511,8 @@ void GlBackend::ApplyPicture() {
          guest_w_, guest_h_);
     cache_.Forget();
     for (auto& [key, t] : targets_) Rescale(t);
+    for (const Spare& p : spares_) DeleteTarget(p.tex, p.fb);
+    spares_.clear();
     glPointSize(std::max(1.0f, std::round(std::max(sx_, sy_))));  // a point covers its console pixel
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     bound_rt_ = bound_ds_ = nullptr;
