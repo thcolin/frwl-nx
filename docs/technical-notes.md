@@ -173,6 +173,7 @@ python3 tools/prof_report.py prof.bin build-switch/frwl.elf frwl_NNN.log --time 
 python3 tools/prof_report.py prof.bin build-switch/frwl.elf frwl_NNN.log --under _mesa_Draw
 ```
 
+Copy `prof.bin` and the log from the card's `switch/frwl/logs/`; the script runs on the computer that made the build.
 `frwl.elf` must be the one of the `.nro` that ran. Every 5 seconds the log also has `perf:` lines: frames per second,
 draws, the render thread's time by part, what was sent to OpenGL. In play, `targets` must stay at 0 on them.
 
@@ -183,7 +184,7 @@ GLSL text (`ShaderList` in `gl/gl_backend.cpp`) and `Warm` builds one program a 
 draws: language screen, logos, movies, loading. A program missing from the list is compiled at its first draw.
 
 - One program takes about 70 ms on the console. A list of 250 is done about 18 s after the start.
-- The text depends on two settings: "Upscaling: Sharp" and a resolution above 480p add programs of their own.
+- The text depends on two settings: "Upscaling: Sharp" in the port's menu and a resolution above 480p add programs of their own.
 - The harness makes the same text as the console, so a list made on one serves on the other.
 - A change to the text of a shader needs a new `kShaderGenerator`, or the old programs are built for nothing.
 - `tools/shader_list.py` joins lists and compares two. Their text is made from the game's shaders: keep it out of git.
@@ -191,7 +192,7 @@ draws: language screen, logos, movies, loading. A program missing from the list 
 ## Measurements on the console
 
 Handheld, 480p, CPU 1785 MHz, GPU 768 MHz. Each `perf:` line of the log is an average over 5 seconds; the first seconds of
-a mission are left out. With the render thread as it is now:
+a mission are left out, so London's opening explosion, at 1,938 draws, is not in this table. With the render thread as it is now:
 
 | Mission | Frames per second, average and lowest | Draws a frame, average and highest | Render thread in ms, average and highest |
 |---|---|---|---|

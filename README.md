@@ -54,7 +54,7 @@ No crash was seen on the console in those minutes, nor in London from start to e
 
 ## Performance
 
-The game never goes above 30 frames per second, 30.4 by the port's log, and its movies play at 25.
+The game holds itself to 30 frames per second, which the port's log reads as 30.4. Its movies play at 25.
 
 Measured on a Switch in handheld mode, on 23 December 2026, at the Xbox's 480p.
 [sys-clk](https://github.com/retronx-team/sys-clk), a tool that sets the console's clocks, was at CPU 1785 MHz and GPU
@@ -65,10 +65,10 @@ Measured on a Switch in handheld mode, on 23 December 2026, at the Xbox's 480p.
 | London, opening explosion | 30.4 | 30.4 | 1,938 |
 | London, walking and shooting | 30.4 | 30.4 | 1,729 |
 | Factory, with the jetpack | 30.4 | 30.3 | 1,071 |
-| Istanbul, driving (earlier version) | 30.4 | 30.0 | 618 |
+| Istanbul 1, driving (earlier version) | 30.4 | 30.0 | 618 |
 
 Over the 18 missions, the average is between 30.2 and 30.4, and the lowest 5 seconds were at 27.8, in a cutscene. The
-drops came from shaders seen for the first time. Twelve of the missions, Istanbul included, were measured the same day
+drops came from shaders seen for the first time. Twelve of the missions, Istanbul 1 included, were measured the same day
 with an earlier, slower version of the renderer. **At the console's stock clocks the game has not been measured.**
 
 In London the rendering thread needs 16 ms of the 33 available. It needed 37 ms in the first version;
@@ -110,7 +110,8 @@ again in a new one. If the compiler is killed for lack of memory, write `run env
 
 You need custom firmware ([Atmosphère](https://github.com/Atmosphere-NX/Atmosphere)).
 
-1. Copy `switch_sd/switch/frwl/` to the SD card, then your disc image into its `game/` folder, as it is:
+1. Copy `switch_sd/switch/frwl/` to the SD card, then your disc image into its `game/` folder, as it is (2.7 GB, so a
+   FAT32 card takes it):
 
    ```
    sdmc:/switch/frwl/
@@ -118,7 +119,7 @@ You need custom firmware ([Atmosphère](https://github.com/Atmosphere-NX/Atmosph
    ├── LICENSES.txt
    ├── game/disc.iso      your disc, under any name
    ├── settings.ini       written when you change a setting
-   ├── save/              your saves, copied to sdmc:/config/frwl/save/ as well
+   ├── save/              your saves. The port keeps a copy in sdmc:/config/frwl/save/
    ├── cache/             the shader list: keep it
    └── logs/
    ```
@@ -159,6 +160,7 @@ bottom. They are kept in `settings.ini`. The ones a player may want:
 | Setting | What it does |
 |---|---|
 | Resolution | 480p as on the Xbox, 720p or 1080p. Only 480p was measured with the current renderer |
+| Upscaling | how the picture is enlarged to the screen: smooth, or sharp |
 | Buttons | by letter, or placed as on an Xbox controller |
 | CPU, GPU and memory clocks | stock unless you choose others. Leave them on stock if you use sys-clk |
 | Frame-rate counter | off, frames per second, or everything |
@@ -185,7 +187,7 @@ If something breaks, open an [issue](../../issues) with the newest `frwl_NNN.log
 
 | Path | What |
 |---|---|
-| `sdk/harness/` | the same code on Linux, without a Switch, with either renderer |
+| `sdk/harness/` | the same code on Linux, without a Switch, drawn with OpenGL or by a slow CPU renderer |
 | `tools/test/twin.sh` | two versions of the renderer side by side, compared pixel by pixel |
 | `tools/prof_report.py` | shows where the console spends its time, from a run with `profile=on` in `settings.ini` |
 | `tools/shader_list.py` | joins shader lists |
