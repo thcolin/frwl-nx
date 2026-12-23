@@ -71,8 +71,8 @@ namespace {
 }
 
 // the Switch's language as the Xbox's (XC_LANGUAGE: 1 English, 3 German, 4 French, 5 Spanish, 6 Italian), French for
-// any other. The game reads it for its disc error screen only (0x235400): its texts and voices follow the language
-// chosen on its own screen
+// any other. The game's own language screen starts on it (src/game/hooks.cpp); its texts and voices follow the language
+// chosen there
 uint32_t ConsoleLanguage(std::string& name) {
     uint32_t code = 4;
     name = "unknown";
