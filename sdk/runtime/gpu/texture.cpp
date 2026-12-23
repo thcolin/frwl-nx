@@ -1,6 +1,8 @@
 #include "gpu/texture.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <mutex>
@@ -256,14 +258,19 @@ float DepthTexel(uint32_t fmt, const uint8_t* p) {
 
 std::mutex g_dirty_lock;
 std::unordered_map<uint32_t, uint64_t> g_dirty;
-uint64_t g_epoch = 1;
+std::atomic<uint64_t> g_epoch{1};
 
 }  // namespace
 
 const FormatInfo& Format(uint32_t f) {
-    for (auto& e : kFormats)
-        if (e.id == f) return e.info;
-    return kUnknown;
+    // by id: this runs several times a draw
+    static const std::array<const FormatInfo*, 256> by_id = [] {
+        std::array<const FormatInfo*, 256> t;
+        t.fill(&kUnknown);
+        for (auto& e : kFormats) t[e.id] = &e.info;
+        return t;
+    }();
+    return f < by_id.size() ? *by_id[f] : kUnknown;
 }
 
 bool Describe(uint32_t header, TextureDesc& d) {
@@ -437,6 +444,8 @@ uint64_t DirtyEpoch(uint32_t data) {
     auto it = g_dirty.find(data);
     return it == g_dirty.end() ? 0 : it->second;
 }
+
+uint64_t LastDirtyEpoch() { return g_epoch.load(std::memory_order_acquire); }
 
 bool CopySurfaceMemory(const Surface& src, const Surface& dst, uint32_t count, uint32_t rects, uint32_t points) {
     TextureDesc a, b;

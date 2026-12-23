@@ -60,11 +60,16 @@ float Bits(uint32_t v) {
     return f;
 }
 
+const std::array<float, 256> kUnit = [] {
+    std::array<float, 256> t;
+    for (uint32_t i = 0; i < 256; i++) t[i] = i / 255.0f;
+    return t;
+}();
 void Color(uint32_t argb, float* o) {
-    o[0] = ((argb >> 16) & 255) / 255.0f;
-    o[1] = ((argb >> 8) & 255) / 255.0f;
-    o[2] = (argb & 255) / 255.0f;
-    o[3] = (argb >> 24) / 255.0f;
+    o[0] = kUnit[(argb >> 16) & 255];
+    o[1] = kUnit[(argb >> 8) & 255];
+    o[2] = kUnit[argb & 255];
+    o[3] = kUnit[argb >> 24];
 }
 
 uint32_t SimpleState(const State& s, uint32_t method) { return s.simple[method >> 2]; }
@@ -265,6 +270,32 @@ struct DrawShaders {
 
 constexpr uint32_t kQuadVertices = 6;
 
+// What a draw works out from the state, kept while the parts it comes from are those of the draw before (State::changed)
+enum : uint32_t {
+    kStaleTargets = 1,       // the targets bound
+    kStaleTextures = 2,      // the textures' descriptions, checks and names
+    kStaleKeys = 4,          // the shaders' keys, the program
+    kStaleGlState = 8,       // blending, tests, viewport, scissor
+    kStaleSamplers = 16,
+    kStaleConstants = 32,    // DrawConstants but for the fixed function's
+    kStaleTransforms = 64,   // the fixed function's
+    kStaleVsConstants = 128,
+    kStaleDepthCopy = 256,   // whether the draw is a depth copy
+    kStaleAll = 511,
+};
+uint32_t StaleFrom(uint32_t changed) {
+    uint32_t stale = 0;
+    if (changed & kChangedVsConstants) stale |= kStaleVsConstants;
+    if (changed & kChangedTransforms) stale |= kStaleTransforms;
+    if (changed & kChangedLights) stale |= kStaleTransforms | kStaleKeys;  // the lights' types are in FixedKey
+    if (changed & kChangedPsConstants) stale |= kStaleConstants;
+    if (changed & kChangedTextures) stale |= kStaleDepthCopy | kStaleTextures | kStaleConstants;
+    if (changed & kChangedStages) stale |= kStaleKeys | kStaleSamplers | kStaleConstants;
+    if (changed & kChangedSimple) stale |= kStaleGlState | kStaleConstants;
+    if (changed & kChangedOther) stale = kStaleAll;
+    return stale;
+}
+
 DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count) {
     DrawShaders sh;
     sh.prog = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
@@ -287,7 +318,10 @@ uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
 
 // table mode none under a vertex program: oFog is the blend factor, passed on as linear fog from 1 to 0
 void FillFogConstants(const State& s, bool vertex_program, DrawConstants& c) {
-    if (!s.rs[kRsFogEnable]) return;
+    if (!s.rs[kRsFogEnable]) {
+        std::memset(c.fog, 0, sizeof c.fog);
+        return;
+    }
     if (vertex_program && s.rs[kRsFogTableMode] == 0) {
         c.fog[0] = 1.0f;
         c.fog[1] = 0.0f;
@@ -387,6 +421,7 @@ void FillLightConstants(const State& s, const FixedKey& fk, DrawConstants& c) {
     c.mat[4][0] = s.material[16];
     Color(s.rs[kRsAmbient], c.amb);
     const float* vm = s.transforms[2].data();
+    std::memset(c.lt, 0, sizeof c.lt);
     for (int i = 0; i < 8; i++)
         if ((fk.types >> (i * 2)) & 3) LightToView(s.lights[size_t(i)], vm, c.lt[i]);
 }
@@ -402,6 +437,7 @@ struct Ring {
     GLenum target = GL_ARRAY_BUFFER;
     size_t size = 0, pos = 0;
     uint64_t lap = 0;        // times round; data of this lap stays where it is
+    uint32_t made = 0;       // GL buffers made, one after the other
     uint8_t* map = nullptr;  // persistent
     GLsync fence[kParts] = {};
     int part = 0;
@@ -418,6 +454,7 @@ struct Ring {
             if (f) glDeleteSync(f), f = nullptr;
         glGenBuffers(1, &buf);
         glBindBuffer(target, buf);
+        made++;
         map = nullptr;
         if (persistent) {
             constexpr GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
@@ -444,18 +481,19 @@ struct Ring {
     }
     // data put at `at` in lap `l` can be drawn from again
     bool Live(size_t at, uint64_t l) const { return l == lap && (!map || at / (size / kParts) == size_t(part)); }
-    // where p landed
-    size_t Put(const void* p, size_t n, size_t align) {
-        pos = (pos + align - 1) / align * align;
+    // where p landed: at phase, or a multiple of align further
+    size_t Put(const void* p, size_t n, size_t align, size_t phase = 0) {
+        pos = pos <= phase ? phase : phase + (pos - phase + align - 1) / align * align;
         if (map) {
             if (n > size / kParts) {  // bigger than a quarter: a new, bigger ring (the old one lives while the GPU reads it)
                 glDeleteBuffers(1, &buf);
-                Make(std::max(size * 2, (n + align) * kParts * 2), true);
+                Make(std::max(size * 2, (n + align + phase) * kParts * 2), true);
+                pos = phase;
                 lap++;
             } else if (pos + n > size) {
                 do Advance();
                 while (part != 0);
-                pos = 0;
+                pos = phase;
                 lap++;
             }
             while (size_t(part) != (pos + n - 1) / (size / kParts)) Advance();
@@ -463,13 +501,13 @@ struct Ring {
         } else {
             glBindBuffer(target, buf);
             if (n > size) {  // bigger than the ring: the ring grows
-                size = n * 2;
+                size = (n + phase) * 2;
                 glBufferData(target, GLsizeiptr(size), nullptr, GL_STREAM_DRAW);
-                pos = 0;
+                pos = phase;
                 lap++;
             } else if (pos + n > size) {
                 glBufferData(target, GLsizeiptr(size), nullptr, GL_STREAM_DRAW);
-                pos = 0;
+                pos = phase;
                 lap++;
             }
             void* m = glMapBufferRange(target, GLintptr(pos), GLsizeiptr(n), GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
@@ -512,9 +550,14 @@ struct StateCache {
         uint64_t decode;
         VertexElement el[16];
     } layout;
+    // the first buffer binding, which stays where it is while draws read vertices of one size (DrawGeometry)
+    GLuint vbuf;
+    GLintptr vbuf_at;
+    GLsizei vbuf_stride;
     GLuint ibuf;
     GLuint ubo_buf[2];
     GLintptr ubo_at[2];
+    GLsizeiptr ubo_size[2];
 
     StateCache() { Forget(); }
     void Forget() { std::memset(static_cast<void*>(this), 0xFF, sizeof(*this)); }
@@ -561,6 +604,36 @@ bool Changed(T& cur, T v) {
 using Clock = std::chrono::steady_clock;
 double Ms(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
+// the processor's counter, for the times taken at every draw
+uint64_t Tick() {
+#if defined(__aarch64__)
+    uint64_t v;
+#ifdef __SWITCH__
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v));
+#else
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+#endif
+    return v;
+#else
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+#endif
+}
+const double kMsPerTick = [] {
+#if defined(__aarch64__)
+    uint64_t hz;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    return 1000.0 / double(hz);
+#else
+    return 1e-6;
+#endif
+}();
+// the time since `since` added to `ms`; the next part starts now
+void Lap(double& ms, uint64_t& since) {
+    uint64_t now = Tick();
+    ms += double(now - since) * kMsPerTick;
+    since = now;
+}
+
 // where a frame's time goes, logged every few seconds: what the Switch's renderer costs
 struct Perf {
     double draw = 0, assemble = 0, textures = 0, shaders = 0, upload = 0, submit = 0, present = 0, sync = 0, clear = 0, report = 0;
@@ -572,6 +645,10 @@ struct Perf {
     uint64_t feedbacks = 0;
     uint64_t draws = 0, verts = 0, texups = 0, texup_bytes = 0, newtex = 0, programs = 0, syncs = 0, targets = 0, reused = 0, reports = 0;
     uint64_t hitches = 0, warmed = 0, zcolours = 0;
+    // what the draws sent: programs, framebuffers, textures, samplers, vertex layouts, vertex buffers and constant
+    // blocks bound, bytes of vertices, indices and constants
+    uint64_t b_program = 0, b_target = 0, b_tex = 0, b_sampler = 0, b_layout = 0, b_vertex = 0, b_const = 0;
+    uint64_t vertex_bytes = 0, index_bytes = 0, const_bytes = 0;
     double gpu = 0;          // the GPU's own time for the frames measured (timer queries), and how many
     uint64_t gpu_frames = 0;
 };
@@ -842,10 +919,23 @@ private:
     void CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi);
     void UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint32_t* colours);
     GLuint Sampler(const State& s, int i, const DrawTextures& st);
+    // GL's state is not what cache_ says any more
+    void Forget() {
+        cache_.Forget();
+        stale_ |= kStaleGlState | kStaleSamplers;
+    }
+    void BindFramebuffer(GLuint fbo) {
+        if (fbo == framebuffer_) return;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        framebuffer_ = fbo;
+        perf_.b_target++;
+    }
     // shaders and state
     GLuint Program(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk);
     void ApplyState(const State& s, const Assembled& a);
-    void UploadConstants(const State& s, const DrawShaders& sh, const DrawTextures& st, uint32_t gw, uint32_t gh);
+    void FillConstants(const State& s, const DrawShaders& sh, const DrawTextures& st);
+    void UploadConstants(const State& s, const DrawShaders& sh);
+    void RingsMade();
     void DrawGeometry(const Assembled& a);
     void FullScreen(GLuint program);
     void Blit(GLuint tex, float gamma, bool alpha, bool flip);
@@ -959,6 +1049,25 @@ private:
     void LogHitch(double frame_ms);
     Target* bound_rt_ = nullptr;
     Target* bound_ds_ = nullptr;
+    static constexpr GLuint kUnknown = ~0u;
+    GLuint framebuffer_ = kUnknown;  // bound to GL_FRAMEBUFFER
+    // the draw before's (kStale...), what of it holds no more, and what it depended on beside the state
+    uint32_t stale_ = kStaleAll;
+    DrawTextures textures_now_;
+    bool textures_settled_ = false;  // the same textures need no other check before the next frame
+    DrawShaders shaders_now_;
+    PixelKey pixel_now_;
+    GLuint draw_framebuffer_ = 0;
+    GLuint program_now_ = 0;
+    uint64_t targets_epoch_ = 0;       // LastDirtyEpoch when the target was last compared with the CPU's writes
+    uint64_t targets_made_ = 0;        // targets_ gained or lost one
+    uint64_t depth_copy_checked_ = ~0ull;  // targets_made_ when the draw was last found not to be a depth copy
+    // the targets of the draw before, kept when bound_rt_ and bound_ds_ are not, and targets_made_ then
+    const Target *drawn_rt_ = nullptr, *drawn_ds_ = nullptr;
+    uint64_t drawn_made_ = ~0ull;
+    uint16_t keyed_regs_ = 0;
+    uint64_t keyed_decode_ = 0;
+    int8_t state_triangles_ = -1;      // ApplyState's topology
     GLuint vao_ = 0, white_ = 0, white_cube_ = 0, white_3d_ = 0, shadow_white_ = 0, lut_ = 0;
     GLuint blit_ = 0, depth_copy_ = 0, depth_colour_ = 0;
     GLuint DepthAsColour(Target& t);
@@ -966,11 +1075,15 @@ private:
     Ring vertices_, indices_, uniforms_;
     GLint ubo_align_ = 256;
     StateCache cache_;
-    // the constants last put in the ring, drawn from again while they are the same
+    // the constants last put in the ring, drawn from again while they are the same: the registers first to last of
+    // the vertex program's, the first dc_size_ bytes of the others
     std::array<std::array<float, 4>, 192> last_vsc_{};
-    DrawConstants last_dc_{};
-    size_t vsc_at_ = 0, dc_at_ = 0;
+    DrawConstants dc_{}, last_dc_{};
+    size_t vsc_at_ = 0, dc_at_ = 0, dc_size_ = 0;
+    uint32_t vsc_first_ = 1, vsc_last_ = 0;
     uint64_t vsc_lap_ = ~0ull, dc_lap_ = ~0ull;
+    bool dc_new_ = false;  // dc_ was written since it was last put there
+    uint32_t rings_made_ = 0;
     Assembled asm_;
     std::vector<float> zero_vertices_;
     uint8_t ramp_[768] = {};
@@ -1097,6 +1210,7 @@ Target* GlBackend::EnsureTarget(const Surface& s, bool depth) {
     if (it != targets_.end() && it->second.gw == gw && it->second.gh == gh) return &it->second;
     if (it != targets_.end()) {  // resized: made again
         if (bound_rt_ == &it->second || bound_ds_ == &it->second) bound_rt_ = bound_ds_ = nullptr;
+        targets_made_++;
         spares_.push_back(Spare{it->second.tex, it->second.fb, it->second.w, it->second.h, it->second.depth});
         targets_.erase(it);
         if (spares_.size() > kSpares) {
@@ -1136,13 +1250,13 @@ Target* GlBackend::EnsureTarget(const Surface& s, bool depth) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         perf_.targets++;
     }
-    cache_.Forget();
+    Forget();
     t.epoch = DirtyEpoch(data);
     t.sig = MemSig(data, t.bytes);
+    targets_made_++;
     Target& ref = targets_[key] = std::move(t);
     // a new target starts black, or at the far depth
-    GLuint fbo = Framebuffer(depth ? nullptr : &ref, depth ? &ref : nullptr);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    BindFramebuffer(Framebuffer(depth ? nullptr : &ref, depth ? &ref : nullptr));
     glDisable(GL_SCISSOR_TEST);
     if (depth) {
         glDepthMask(GL_TRUE);
@@ -1165,6 +1279,7 @@ void GlBackend::DeleteTarget(GLuint tex, GLuint fb) {
         if (f->first.first == tex || f->first.second == tex) {
             glDeleteFramebuffers(1, &f->second);
             f = fbos_.erase(f);
+            framebuffer_ = kUnknown;
         } else {
             ++f;
         }
@@ -1179,7 +1294,7 @@ GLuint GlBackend::Framebuffer(const Target* rt, const Target* ds) {
     if (it != fbos_.end()) return it->second;
     GLuint fbo;
     glGenFramebuffers(1, &fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    BindFramebuffer(fbo);
     if (rt) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt->tex, 0);
     if (ds) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, ds->tex, 0);
     glDrawBuffer(rt ? GL_COLOR_ATTACHMENT0 : GL_NONE);
@@ -1204,7 +1319,7 @@ void GlBackend::UploadTarget(Target& t, const Surface& s) {
     std::vector<uint8_t> px;
     uint32_t pitch;
     DecodeLevel(d, 0, 0, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), nullptr, px, pitch);
-    cache_.Forget();
+    Forget();
     GLsizei uw = GLsizei(std::min(d.width, t.gw)), uh = GLsizei(std::min(d.height, t.gh));
     glPixelStorei(GL_UNPACK_ROW_LENGTH, GLint(pitch / 4));
     if (t.w == t.gw && t.h == t.gh) {
@@ -1215,14 +1330,14 @@ void GlBackend::UploadTarget(Target& t, const Surface& s) {
         GLuint from = Scratch(t.gw, t.gh);
         glBindTexture(GL_TEXTURE_2D, scratch_tex_);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, uw, uh, GL_BGRA, GL_UNSIGNED_BYTE, px.data());
+        GLuint to = Framebuffer(&t, nullptr);  // made now, it would be bound for reading too
         glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, Framebuffer(&t, nullptr));
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
         glDisable(GL_SCISSOR_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         float kx = float(t.w) / float(t.gw), ky = float(t.h) / float(t.gh);
         glBlitFramebuffer(0, 0, uw, uh, 0, 0, ScaledCoord(uw, kx), ScaledCoord(uh, ky), GL_COLOR_BUFFER_BIT, GL_LINEAR);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        bound_rt_ = bound_ds_ = nullptr;
+        framebuffer_ = kUnknown;
     }
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     t.epoch = DirtyEpoch(t.data);
@@ -1232,6 +1347,16 @@ void GlBackend::UploadTarget(Target& t, const Surface& s) {
 }
 
 bool GlBackend::BindTargets(const State& s) {
+    const uint64_t epoch = LastDirtyEpoch();
+    if (!(stale_ & kStaleTargets) && (bound_rt_ || bound_ds_) && epoch == targets_epoch_) {
+        BindFramebuffer(draw_framebuffer_);
+        if (bound_rt_) bound_rt_->drawn = true;
+        if (bound_ds_) {
+            bound_ds_->drawn = true;
+            bound_ds_->writes++;
+        }
+        return true;
+    }
     Target* rt = EnsureTarget(s.rt, false);
     Target* ds = s.rs[kRsZEnable] || s.rs[kRsStencilEnable] ? EnsureTarget(s.zs, true) : nullptr;
     if (rt && ds && (rt->gw != ds->gw || rt->gh != ds->gh)) ds = nullptr;
@@ -1244,14 +1369,24 @@ bool GlBackend::BindTargets(const State& s) {
         ds->drawn = true;
         ds->writes++;
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer(rt, ds));
-    bound_rt_ = rt;
-    bound_ds_ = ds;
+    draw_framebuffer_ = Framebuffer(rt, ds);
+    BindFramebuffer(draw_framebuffer_);
+    // the textures' reads, the GL state and the constants depend on the targets
+    if (rt != drawn_rt_ || ds != drawn_ds_ || targets_made_ != drawn_made_)
+        stale_ |= kStaleTextures | kStaleKeys | kStaleGlState | kStaleSamplers | kStaleConstants;
+    drawn_rt_ = bound_rt_ = rt;
+    drawn_ds_ = bound_ds_ = ds;
+    drawn_made_ = targets_made_;
+    stale_ &= ~kStaleTargets;
+    targets_epoch_ = epoch;
     return true;
 }
 
 // a depth buffer drawn as colour into another depth buffer's memory: copied as depth
 bool GlBackend::DepthCopy(const State& s) {
+    if (!(stale_ & kStaleDepthCopy) && depth_copy_checked_ == targets_made_) return false;
+    depth_copy_checked_ = targets_made_;
+    stale_ &= ~kStaleDepthCopy;
     TextureDesc d;
     if (!depth_copy_ || !s.rt.header || !s.textures[0] || !Describe(s.textures[0], d) || Format(d.format).depth || d.cube || d.depth != 1) return false;
     uint32_t gw, gh;
@@ -1259,9 +1394,10 @@ bool GlBackend::DepthCopy(const State& s) {
     auto di = targets_.find(SizedTargetKey(mem::VirtualFromPhysical(s.rt.data), true, gw, gh));
     auto si = targets_.find(SizedTargetKey(d.data, true, d.width, d.height));
     if (di == targets_.end() || si == targets_.end() || di == si) return false;
+    depth_copy_checked_ = ~0ull;
     Target &dst = di->second, &src = si->second;
-    cache_.Forget();
-    glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer(nullptr, &dst));
+    Forget();
+    BindFramebuffer(Framebuffer(nullptr, &dst));
     glViewport(0, 0, GLsizei(dst.w), GLsizei(dst.h));
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
@@ -1287,7 +1423,7 @@ bool GlBackend::DepthCopy(const State& s) {
 // a copy of the target to read while drawing to it
 GLuint GlBackend::Feedback(Target& t) {
     if (!t.fb) {
-        cache_.Forget();
+        Forget();
         glGenTextures(1, &t.fb);
         glBindTexture(GL_TEXTURE_2D, t.fb);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(t.w), GLsizei(t.h), 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
@@ -1306,7 +1442,7 @@ void GlBackend::CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& f
     static const bool no_mips = std::getenv("GL_NOMIPS") != nullptr;  // to compare: the top level only
     if (no_mips) tx.levels = 1;
     tx.kind = d.cube ? GL_TEXTURE_CUBE_MAP : d.depth > 1 ? GL_TEXTURE_3D : GL_TEXTURE_2D;
-    cache_.Forget();
+    Forget();
     glGenTextures(1, &tx.tex);
     glBindTexture(tx.kind, tx.tex);
     glTexParameteri(tx.kind, GL_TEXTURE_BASE_LEVEL, 0);
@@ -1317,7 +1453,7 @@ void GlBackend::CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& f
 void GlBackend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint32_t* colours) {
     auto t0 = Clock::now();
     const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
-    cache_.Forget();
+    Forget();
     glBindTexture(tx.kind, tx.tex);
     uint32_t faces = d.cube ? 6 : 1;
     std::vector<uint8_t> px;
@@ -1394,6 +1530,7 @@ void GlBackend::BindGuestTexture(const State& s, int stage, const TextureDesc& d
             UploadTexture(tx, d, fi, palette.va ? palette.colours : nullptr);
         }
     }
+    if (palette.va) textures_settled_ = false;  // its colours may change from draw to draw
     st.tex[stage] = tx.tex;
     st.kind[stage] = tx.kind;
     st.levels[stage] = tx.levels;
@@ -1422,6 +1559,7 @@ void GlBackend::BindTexture(const State& s, int stage, DrawTextures& st) {
         st.rt[stage] = true;
         info.flags |= kTexTarget;
         info.kind = kTex2D;
+        if (!t.depth) textures_settled_ = false;
         if (!t.depth && (LatchCpuWrite(t) | CpuOverwrote(t, frame_))) {
             Surface su;
             su.header = s.textures[size_t(stage)];
@@ -1439,9 +1577,9 @@ void GlBackend::BindTexture(const State& s, int stage, DrawTextures& st) {
         }
         // the console reads the pixels it is about to overwrite: give the draw a copy
         if (&t == bound_rt_) {
-            auto tf = Clock::now();
+            uint64_t tf = Tick();
             st.tex[stage] = Feedback(t);
-            perf_.t_feedback += Ms(tf);
+            Lap(perf_.t_feedback, tf);
             perf_.feedbacks++;
         } else {
             st.tex[stage] = t.tex;
@@ -1454,6 +1592,7 @@ void GlBackend::BindTexture(const State& s, int stage, DrawTextures& st) {
     if (!fi.depth && !fi.compressed && !d.cube && d.depth == 1 && Format(d.format).bits == 32) {
         auto zit = targets_.find(SizedTargetKey(d.data, true, d.width, d.height));
         if (zit != targets_.end() && zit->second.gw == d.width && zit->second.gh == d.height && zit->second.writes) {
+            textures_settled_ = false;
             if (GLuint tex = DepthAsColour(zit->second)) {
                 st.rt[stage] = true;
                 info.flags |= kTexTarget;
@@ -1464,9 +1603,9 @@ void GlBackend::BindTexture(const State& s, int stage, DrawTextures& st) {
             }
         }
     }
-    auto tg = Clock::now();
+    uint64_t tg = Tick();
     BindGuestTexture(s, stage, d, fi, st);
-    perf_.t_guest += Ms(tg);
+    Lap(perf_.t_guest, tg);
 }
 
 GLuint GlBackend::DepthAsColour(Target& t) {
@@ -1477,14 +1616,14 @@ GLuint GlBackend::DepthAsColour(Target& t) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(t.w), GLsizei(t.h), 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         glGenFramebuffers(1, &t.zcolour_fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, t.zcolour_fbo);
+        BindFramebuffer(t.zcolour_fbo);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.zcolour, 0);
         LOGI("gl: depth buffer %08X (%ux%u) read as colour", t.data, t.gw, t.gh);
     }
     if (t.zcolour_writes != t.writes) {
         t.zcolour_writes = t.writes;
-        cache_.Forget();
-        glBindFramebuffer(GL_FRAMEBUFFER, t.zcolour_fbo);
+        Forget();
+        BindFramebuffer(t.zcolour_fbo);
         glViewport(0, 0, GLsizei(t.w), GLsizei(t.h));
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
@@ -1678,79 +1817,135 @@ void GlBackend::ApplyState(const State& s, const Assembled& a) {
     if (Changed(c.poly, GLenum(fill == 0x1B01 ? GL_LINE : fill == 0x1B00 ? GL_POINT : GL_FILL))) glPolygonMode(GL_FRONT_AND_BACK, c.poly);
 }
 
-void GlBackend::UploadConstants(const State& s, const DrawShaders& sh, const DrawTextures& st, uint32_t gw, uint32_t gh) {
-    DrawConstants c{};
-    FillSurfaceConstants(s, gw, gh, c);
-    FillFogConstants(s, sh.prog, c);
-    FillCombinerConstants(s, c);
-    for (int i = 0; i < 4; i++) {
-        TextureDesc d;
-        if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) {
-            c.texsize[i][0] = float(d.width);
-            c.texsize[i][1] = float(d.height);
+// dc_ brought up to date with the state
+void GlBackend::FillConstants(const State& s, const DrawShaders& sh, const DrawTextures& st) {
+    DrawConstants& c = dc_;
+    if (stale_ & kStaleConstants) {
+        const Target& bt = bound_rt_ ? *bound_rt_ : *bound_ds_;
+        FillSurfaceConstants(s, bt.gw, bt.gh, c);
+        FillFogConstants(s, sh.prog, c);
+        FillCombinerConstants(s, c);
+        std::memset(c.spread, 0, sizeof c.spread);
+        for (int i = 0; i < 4; i++) {
+            TextureDesc d;
+            bool described = s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d);
+            c.texsize[i][0] = described ? float(d.width) : 0.0f;
+            c.texsize[i][1] = described ? float(d.height) : 0.0f;
+            // the XDK's screen space offset puts the console's positions half a pixel right and down of the host's,
+            // unless a program writes them without c-37: render target reads move back that far
+            c.rtshift[i] = st.rt[i] && (!sh.prog || s.vs->reads_offset) ? -0.5f : 0.0f;
+            const auto& t = s.tss[size_t(i)];
+            c.bump[i][0] = Bits(t[kTssBumpEnvMat00]);
+            c.bump[i][1] = Bits(t[kTssBumpEnvMat01]);
+            c.bump[i][2] = Bits(t[kTssBumpEnvMat10]);
+            c.bump[i][3] = Bits(t[kTssBumpEnvMat11]);
+            c.bumpl[i][0] = Bits(t[kTssBumpEnvLScale]);
+            c.bumpl[i][1] = Bits(t[kTssBumpEnvLOffset]);
+            // kTexWide: n x n taps over a box kGlowBoxTexels console texels across (d3d12.cpp's FillTexelConstants)
+            if ((st.info[i].flags & kTexWide) && c.texsize[i][0] > 0 && c.texsize[i][1] > 0) {
+                float n = std::ceil(kGlowBoxTexels * std::max(st.wide[i][0], st.wide[i][1]) * 0.5f);
+                c.spread[i][0] = kGlowBoxTexels / (n * c.texsize[i][0]);
+                c.spread[i][1] = kGlowBoxTexels / (n * c.texsize[i][1]);
+                c.spread[i][2] = n;
+            }
         }
-        // the XDK's screen space offset puts the console's positions half a pixel right and down of the host's,
-        // unless a program writes them without c-37: render target reads move back that far
-        if (st.rt[i]) c.rtshift[i] = (!sh.prog || ReadsViewportOffset(s.vs->program)) ? -0.5f : 0.0f;
-        const auto& t = s.tss[size_t(i)];
-        c.bump[i][0] = Bits(t[kTssBumpEnvMat00]);
-        c.bump[i][1] = Bits(t[kTssBumpEnvMat01]);
-        c.bump[i][2] = Bits(t[kTssBumpEnvMat10]);
-        c.bump[i][3] = Bits(t[kTssBumpEnvMat11]);
-        c.bumpl[i][0] = Bits(t[kTssBumpEnvLScale]);
-        c.bumpl[i][1] = Bits(t[kTssBumpEnvLOffset]);
-        // kTexWide: n x n taps over a box kGlowBoxTexels console texels across (d3d12.cpp's FillTexelConstants)
-        if ((st.info[i].flags & kTexWide) && c.texsize[i][0] > 0 && c.texsize[i][1] > 0) {
-            float n = std::ceil(kGlowBoxTexels * std::max(st.wide[i][0], st.wide[i][1]) * 0.5f);
-            c.spread[i][0] = kGlowBoxTexels / (n * c.texsize[i][0]);
-            c.spread[i][1] = kGlowBoxTexels / (n * c.texsize[i][1]);
-            c.spread[i][2] = n;
-        }
+        // host pixels per console pixel on the bound target, for the render target shift (glsl.cpp's TexUv)
+        c.ext[0] = float(bt.w) / float(bt.gw);
+        c.ext[1] = float(bt.h) / float(bt.gh);
+        if (raw_probe_) c.misc[1] = 7.0f;  // GLPROBE_RAW: no alpha test
+        stale_ &= ~kStaleConstants;
+        dc_new_ = true;
     }
-    // host pixels per console pixel on the bound target, for the render target shift (glsl.cpp's TexUv)
-    const Target& bt = bound_rt_ ? *bound_rt_ : *bound_ds_;
-    c.ext[0] = float(bt.w) / float(bt.gw);
-    c.ext[1] = float(bt.h) / float(bt.gh);
-    if (sh.fixed_transform) {
+    if (sh.fixed_transform && (stale_ & kStaleTransforms)) {
         FillTransformConstants(s, c);
         FillLightConstants(s, sh.fk, c);
+        stale_ &= ~kStaleTransforms;
+        dc_new_ = true;
     }
-    if (raw_probe_) c.misc[1] = 7.0f;  // GLPROBE_RAW: no alpha test
-    // the same constants as the last draw's are drawn from where they are
-    if (!uniforms_.Live(vsc_at_, vsc_lap_) || std::memcmp(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc))) {
-        vsc_at_ = uniforms_.Put(s.vsc.data(), sizeof(s.vsc), size_t(ubo_align_));
-        vsc_lap_ = uniforms_.lap;
-        last_vsc_ = s.vsc;
+}
+
+// The constants the shaders read go into the ring when they are not the last ones put there: the registers a vertex
+// program reads, none without one, and DrawConstants without the fixed function's part when nothing reads it.
+void GlBackend::UploadConstants(const State& s, const DrawShaders& sh) {
+    if (sh.prog && s.vs->first_constant <= s.vs->last_constant) {
+        const uint32_t first = s.vs->first_constant, last = s.vs->last_constant;
+        const size_t bytes = (last - first + 1) * sizeof(s.vsc[0]);
+        bool there = uniforms_.Live(vsc_at_, vsc_lap_) && vsc_first_ <= first && last <= vsc_last_;
+        // (still stale when these are the same: another program may read others)
+        if (!there || ((stale_ & kStaleVsConstants) && std::memcmp(&last_vsc_[first], &s.vsc[first], bytes))) {
+            vsc_at_ = uniforms_.Put(&s.vsc[first], bytes, size_t(ubo_align_), first * sizeof(s.vsc[0]));
+            vsc_lap_ = uniforms_.lap;
+            vsc_first_ = first;
+            vsc_last_ = last;
+            std::memcpy(&last_vsc_[first], &s.vsc[first], bytes);
+            stale_ &= ~kStaleVsConstants;
+            perf_.const_bytes += bytes;
+        }
     }
-    if (!uniforms_.Live(dc_at_, dc_lap_) || std::memcmp(&last_dc_, &c, sizeof(c))) {
-        dc_at_ = uniforms_.Put(&c, sizeof(c), size_t(ubo_align_));
+    bool whole = sh.fixed_transform;
+    for (const TexInfo& info : textures_now_.info) whole |= (info.flags & kTexTarget) != 0;  // rtshift
+    const size_t need = whole ? sizeof(dc_) : offsetof(DrawConstants, wv);
+    if (!uniforms_.Live(dc_at_, dc_lap_) || dc_size_ < need || (dc_new_ && std::memcmp(&last_dc_, &dc_, need))) {
+        dc_at_ = uniforms_.Put(&dc_, need, size_t(ubo_align_));
         dc_lap_ = uniforms_.lap;
-        last_dc_ = c;
+        dc_size_ = need;
+        std::memcpy(&last_dc_, &dc_, need);
+        dc_new_ = false;
+        perf_.const_bytes += need;
     }
-    StateCache& k = cache_;
-    if (k.ubo_buf[0] != uniforms_.buf || k.ubo_at[0] != GLintptr(vsc_at_)) {
-        glBindBufferRange(GL_UNIFORM_BUFFER, 0, uniforms_.buf, GLintptr(vsc_at_), sizeof(s.vsc));
-        k.ubo_buf[0] = uniforms_.buf;
-        k.ubo_at[0] = GLintptr(vsc_at_);
-    }
-    if (k.ubo_buf[1] != uniforms_.buf || k.ubo_at[1] != GLintptr(dc_at_)) {
-        glBindBufferRange(GL_UNIFORM_BUFFER, 1, uniforms_.buf, GLintptr(dc_at_), sizeof(c));
-        k.ubo_buf[1] = uniforms_.buf;
-        k.ubo_at[1] = GLintptr(dc_at_);
-    }
+    RingsMade();
+    auto bind = [&](GLuint block, size_t at, size_t size) {
+        StateCache& k = cache_;
+        if (k.ubo_buf[block] == uniforms_.buf && k.ubo_at[block] == GLintptr(at) && k.ubo_size[block] == GLsizeiptr(size)) return;
+        glBindBufferRange(GL_UNIFORM_BUFFER, block, uniforms_.buf, GLintptr(at), GLsizeiptr(size));
+        k.ubo_buf[block] = uniforms_.buf;
+        k.ubo_at[block] = GLintptr(at);
+        k.ubo_size[block] = GLsizeiptr(size);
+        perf_.b_const++;
+    };
+    // from register 0 on, wherever the ones before the first are
+    if (sh.prog && vsc_first_ <= vsc_last_) bind(0, vsc_at_ - vsc_first_ * sizeof(s.vsc[0]), (vsc_last_ + 1) * sizeof(s.vsc[0]));
+    bind(1, dc_at_, dc_size_);
+}
+
+// a ring that grew has another buffer, maybe under the name of the one it replaced
+void GlBackend::RingsMade() {
+    uint32_t made = vertices_.made + indices_.made + uniforms_.made;
+    if (made == rings_made_) return;
+    rings_made_ = made;
+    cache_.vbuf = cache_.ibuf = cache_.ubo_buf[0] = cache_.ubo_buf[1] = kUnknown;
 }
 
 void GlBackend::DrawGeometry(const Assembled& a) {
     if (!a.regs || !a.buffer_count || (!a.index_count && !a.draw_count)) return;
     // the vertices: the title's own bytes, or the CPU's float4 copy when the input assembler cannot read them
+    for (uint32_t b = 0; b < a.buffer_count; b++)
+        if (!a.buffers[b].src || !a.buffers[b].bytes || !a.buffers[b].stride) return;
+    StateCache& c = cache_;
+    // Vertices of one buffer go to a multiple of their size, and the draw names the first one by its number from the
+    // ring's start: the buffer binding stays the same while the vertices are of one size, and Mesa has no vertex
+    // arrays to check again.
+    GLint first = 0;
     for (uint32_t b = 0; b < a.buffer_count; b++) {
         const VertexBuffer& vb = a.buffers[b];
-        if (!vb.src || !vb.bytes || !vb.stride) return;
-        size_t at = vertices_.Put(vb.src, vb.bytes, 16);
+        const bool only = a.buffer_count == 1;
+        size_t at = vertices_.Put(vb.src, vb.bytes, only ? vb.stride : 16);
+        perf_.vertex_bytes += vb.bytes;
+        if (only) {
+            first = GLint(at / vb.stride);
+            at = 0;
+        }
+        RingsMade();
+        if (b == 0) {
+            if (c.vbuf == vertices_.buf && c.vbuf_at == GLintptr(at) && c.vbuf_stride == GLsizei(vb.stride)) continue;
+            c.vbuf = vertices_.buf;
+            c.vbuf_at = GLintptr(at);
+            c.vbuf_stride = GLsizei(vb.stride);
+        }
         glBindVertexBuffer(GLuint(b), vertices_.buf, GLintptr(at), GLsizei(vb.stride));
+        perf_.b_vertex++;
     }
-    // the registers' layout stays while it is the same; only the buffers' places move
-    StateCache& c = cache_;
+    // the registers' layout stays while it is the same
     StateCache::Layout lay;
     std::memset(&lay, 0, sizeof lay);  // padding too: compared bytewise
     lay.regs = a.regs;
@@ -1773,6 +1968,7 @@ void GlBackend::DrawGeometry(const Assembled& a) {
             }
         }
         std::memcpy(&c.layout, &lay, sizeof lay);
+        perf_.b_layout++;
     }
     GLenum mode = a.topology == Topology::Points ? GL_POINTS
                   : a.topology == Topology::Lines ? (a.strip ? GL_LINE_STRIP : GL_LINES)
@@ -1780,43 +1976,55 @@ void GlBackend::DrawGeometry(const Assembled& a) {
     if (a.index_count) {
         size_t ibytes = size_t(a.index_count) * (a.index16 ? 2 : 4);
         size_t iat = indices_.Put(a.index_src, ibytes, 4);
+        perf_.index_bytes += ibytes;
+        RingsMade();
         if (Changed(c.ibuf, indices_.buf)) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_.buf);
         GLenum type = a.index16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
-        if (a.base_vertex)
-            glDrawElementsBaseVertex(mode, GLsizei(a.index_count), type, reinterpret_cast<const void*>(iat), a.base_vertex);
+        if (a.base_vertex + first)
+            glDrawElementsBaseVertex(mode, GLsizei(a.index_count), type, reinterpret_cast<const void*>(iat), a.base_vertex + first);
         else
             glDrawElements(mode, GLsizei(a.index_count), type, reinterpret_cast<const void*>(iat));
     } else {
-        glDrawArrays(mode, 0, GLsizei(a.draw_count));
+        glDrawArrays(mode, first, GLsizei(a.draw_count));
     }
     perf_.verts += a.vertex_count;
 }
 
 void GlBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     Own();
-    auto t0 = Clock::now();
+    const uint64_t t0 = Tick();
+    uint64_t t = t0;
     perf_.draws++;
     frame_draws_++;
+    stale_ |= StaleFrom(s.changed);
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
-    auto ta = Clock::now();
     // GL_CONVERTED=1: every vertex converted on the CPU, to compare
     static const bool raw = !std::getenv("GL_CONVERTED");
     bool assembled = Assemble(s, prim, start, count, indices, a, raw);
-    perf_.assemble += Ms(ta);
+    Lap(perf_.assemble, t);
     if (!assembled || (!a.index_count && !a.draw_count)) return;
     if (a.topology == Topology::Points)  // drawn a pixel a point: sprites and sizes are not drawn yet
         LOG_FIRST(8, "gl: %u points, size %g, sprites %u, scale %u", a.draw_count ? a.draw_count : a.index_count,
                   Bits(s.rs[kRsPointSize]), s.rs[kRsPointSpriteEnable], s.rs[kRsPointScaleEnable]);
-    auto tq0 = Clock::now();
     if (!BindTargets(s)) return;
-    DrawShaders sh = ClassifyShaders(s, a, count);
-    sh.vkey = VertexKey(s, a, sh);
-    auto tq1 = Clock::now();
-    perf_.d_setup += Ms(tq0);
-    DrawTextures st;
-    for (int i = 0; i < 4; i++) BindTexture(s, i, st);
-    perf_.d_tex += Ms(tq1);
+    Lap(perf_.d_setup, t);
+    DrawTextures& st = textures_now_;
+    bool rebind = false;
+    if ((stale_ & kStaleTextures) || !textures_settled_) {
+        const DrawTextures was = st;
+        st = DrawTextures{};
+        textures_settled_ = true;
+        for (int i = 0; i < 4; i++) BindTexture(s, i, st);
+        stale_ &= ~kStaleTextures;
+        // the pixel shader is made for the kinds of textures, the samplers for their levels and depth formats
+        if (std::memcmp(was.info, st.info, sizeof st.info)) stale_ |= kStaleKeys | kStaleSamplers | kStaleConstants;
+        if (std::memcmp(was.levels, st.levels, sizeof st.levels)) stale_ |= kStaleSamplers;
+        if (std::memcmp(was.rt, st.rt, sizeof st.rt) || std::memcmp(was.wide, st.wide, sizeof st.wide)) stale_ |= kStaleConstants;
+        // a texture's copy may have moved the framebuffer binding
+        BindFramebuffer(draw_framebuffer_);
+        rebind = true;
+    }
     // GLSKIPTEX=address: draws reading that texture left out, to see which they are
     static const uint32_t skip_tex = std::getenv("GLSKIPTEX") ? uint32_t(std::strtoul(std::getenv("GLSKIPTEX"), nullptr, 16)) : 0;
     if (skip_tex)
@@ -1828,47 +2036,75 @@ void GlBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
                 return;
             }
         }
-    // a texture's copy may have moved the framebuffer binding
-    glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer(bound_rt_, bound_ds_));
-    auto tq2 = Clock::now();
-    PixelKey pk = MakePixelKey(s, st.info);
-    pk.quad = sh.quad;
-    sh.pkey = Hash(&pk, sizeof(pk));
-    GLuint program = Program(s, a, sh, pk);
+    Lap(perf_.d_tex, t);
+    DrawShaders& sh = shaders_now_;
+    PixelKey& pk = pixel_now_;
+    const bool quad = count <= kQuadVertices && !s.rs[kRsZEnable] && a.topology != Topology::Points;
+    if ((stale_ & kStaleKeys) || quad != sh.quad || a.regs != keyed_regs_ || a.decode != keyed_decode_) {
+        const DrawShaders was = sh;
+        sh = ClassifyShaders(s, a, count);
+        sh.vkey = VertexKey(s, a, sh);
+        if (sh.prog) ScanProgram(*s.vs);
+        if (sh.prog != was.prog || sh.prog) stale_ |= kStaleConstants;  // the fog, rtshift
+        if (sh.fixed_transform && (!was.fixed_transform || std::memcmp(&was.fk, &sh.fk, sizeof sh.fk))) stale_ |= kStaleTransforms;
+        pk = MakePixelKey(s, st.info);
+        pk.quad = sh.quad;
+        sh.pkey = Hash(&pk, sizeof(pk));
+        program_now_ = Program(s, a, sh, pk);
+        keyed_regs_ = a.regs;
+        keyed_decode_ = a.decode;
+        stale_ &= ~kStaleKeys;
+    }
+    const GLuint program = program_now_;
     if (!program) return;
-    if (Changed(cache_.program, program)) glUseProgram(program);
-    auto tq3 = Clock::now();
-    perf_.d_prog += Ms(tq2);
-    ApplyState(s, a);
-    perf_.d_state += Ms(tq3);
-    uint32_t gw, gh;
-    SurfaceSize(bound_rt_ ? s.rt : s.zs, gw, gh);
+    if (Changed(cache_.program, program)) {
+        glUseProgram(program);
+        perf_.b_program++;
+    }
+    Lap(perf_.d_prog, t);
+    const int8_t triangles = a.topology == Topology::Triangles;
+    if ((stale_ & kStaleGlState) || triangles != state_triangles_) {
+        ApplyState(s, a);
+        state_triangles_ = triangles;
+        stale_ &= ~kStaleGlState;
+    }
+    Lap(perf_.d_state, t);
     // GLPROBE_RAW=draw: in GLPROBE's frame, that draw without blending, depth, stencil or alpha tests, to see what it
     // shades; GLPROBE_RAW=v<count>: the draws of that many vertices
     static const char* raw_e = std::getenv("GLPROBE_RAW");
     static const long raw_draw = raw_e && raw_e[0] != 'v' ? std::atol(raw_e) : -1;
     static const long raw_verts = raw_e && raw_e[0] == 'v' ? std::atol(raw_e + 1) : -1;
-    raw_probe_ = raw_e && (long(frame_draws_) == raw_draw || long(a.vertex_count) == raw_verts) && std::getenv("GLPROBE") &&
-                 long(frame_) == std::atol(std::getenv("GLPROBE"));
-    auto tq4 = Clock::now();
-    UploadConstants(s, sh, st, gw, gh);
-    auto tq5 = Clock::now();
-    perf_.d_consts += Ms(tq4);
-    for (int i = 0; i < 4; i++) {
-        const TexInfo& info = st.info[i];
-        int k = info.kind == kTexCube ? 1 : info.kind == kTex3D ? 2 : 0;
-        GLenum kind = k == 1 ? GL_TEXTURE_CUBE_MAP : k == 2 ? GL_TEXTURE_3D : GL_TEXTURE_2D;
-        GLuint tex = st.tex[i];
-        if (!tex) tex = info.shadow ? shadow_white_ : k == 1 ? white_cube_ : k == 2 ? white_3d_ : white_;
-        if (cache_.tex[i][k] != tex) {
-            if (Changed(cache_.active, GLint(i))) glActiveTexture(GLenum(GL_TEXTURE0 + i));
-            glBindTexture(kind, tex);
-            cache_.tex[i][k] = tex;
-        }
-        GLuint smp = Sampler(s, i, st);
-        if (Changed(cache_.sampler[i], smp)) glBindSampler(GLuint(i), smp);
+    if (raw_e) {
+        raw_probe_ = (long(frame_draws_) == raw_draw || long(a.vertex_count) == raw_verts) && std::getenv("GLPROBE") &&
+                     long(frame_) == std::atol(std::getenv("GLPROBE"));
+        stale_ |= kStaleConstants;
     }
-    perf_.d_bind += Ms(tq5);
+    FillConstants(s, sh, st);
+    UploadConstants(s, sh);
+    Lap(perf_.d_consts, t);
+    if (rebind || (stale_ & kStaleSamplers)) {
+        for (int i = 0; i < 4; i++) {
+            const TexInfo& info = st.info[i];
+            int k = info.kind == kTexCube ? 1 : info.kind == kTex3D ? 2 : 0;
+            GLenum kind = k == 1 ? GL_TEXTURE_CUBE_MAP : k == 2 ? GL_TEXTURE_3D : GL_TEXTURE_2D;
+            GLuint tex = st.tex[i];
+            if (!tex) tex = info.shadow ? shadow_white_ : k == 1 ? white_cube_ : k == 2 ? white_3d_ : white_;
+            if (cache_.tex[i][k] != tex) {
+                if (Changed(cache_.active, GLint(i))) glActiveTexture(GLenum(GL_TEXTURE0 + i));
+                glBindTexture(kind, tex);
+                cache_.tex[i][k] = tex;
+                perf_.b_tex++;
+            }
+            if (!(stale_ & kStaleSamplers)) continue;
+            GLuint smp = Sampler(s, i, st);
+            if (Changed(cache_.sampler[i], smp)) {
+                glBindSampler(GLuint(i), smp);
+                perf_.b_sampler++;
+            }
+        }
+        stale_ &= ~kStaleSamplers;
+    }
+    Lap(perf_.d_bind, t);
     // geometry, counted while the title runs a visibility test
     GLuint query = 0;
     if (s.simple[kMCountEnable >> 2]) {
@@ -1880,7 +2116,6 @@ void GlBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         free_queries_.pop_back();
         glBeginQuery(GL_SAMPLES_PASSED, query);
     }
-    auto tg = Clock::now();
     bool raw_probe = raw_probe_;
     if (raw_probe) {
         std::string vsrc = sh.prog ? glsl::VertexProgram(s.vs->program, a.regs, a.decode, sh.quad)
@@ -1981,16 +2216,17 @@ void GlBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
             glDeleteShader(vs);
         }
         glDisable(0x864F);
-        cache_.Forget();
+        Forget();
     }
-    perf_.submit += Ms(tg);
+    Lap(perf_.submit, t);
     Probe(s, st, pk);
     if (query) {
         glEndQuery(GL_SAMPLES_PASSED);
         const Target* qt = bound_rt_ ? bound_rt_ : bound_ds_;
         counted_.push_back({query, qt ? float(qt->w) * float(qt->h) / (float(qt->gw) * float(qt->gh)) : 1.0f});
     }
-    perf_.draw += Ms(t0);
+    t = t0;
+    Lap(perf_.draw, t);
 }
 
 void GlBackend::GetReport(uint32_t va) {
@@ -2038,10 +2274,10 @@ void GlBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint
         const auto& v = s.viewport;
         area.push_back({int(v.x), int(v.y), int(v.x + v.w), int(v.y + v.h)});
     }
-    cache_.Forget();
+    Forget();
     for (Target* t : {rt, ds}) {
         if (!t) continue;
-        glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer(t->depth ? nullptr : t, t->depth ? t : nullptr));
+        BindFramebuffer(Framebuffer(t->depth ? nullptr : t, t->depth ? t : nullptr));
         glEnable(GL_SCISSOR_TEST);
         GLbitfield bits = 0;
         if (t->depth) {
@@ -2094,7 +2330,7 @@ void GlBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uin
     Target* dst_t = EnsureTarget(dst, false);
     if (!dst_t || src_t == dst_t) return;
     GLuint from = Framebuffer(src_t, nullptr), to = Framebuffer(dst_t, nullptr);
-    cache_.Forget();
+    Forget();
     glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
     glDisable(GL_SCISSOR_TEST);
@@ -2126,7 +2362,7 @@ void GlBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uin
         int dx1 = same ? dx0 + (sx1 - sx0) : ScaledCoord(dx + (x1 - x0), dkx), dy1 = same ? dy0 + (sy1 - sy0) : ScaledCoord(dy + (y1 - y0), dky);
         glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT, same ? GL_NEAREST : GL_LINEAR);
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    framebuffer_ = kUnknown;
     dst_t->drawn = true;
     bound_rt_ = bound_ds_ = nullptr;
 }
@@ -2140,17 +2376,18 @@ void GlBackend::Sync(uint32_t data, uint32_t) {
     Target& t = it->second;
     std::vector<uint8_t> px(size_t(t.gw) * t.gh * 4);
     if (t.w == t.gw && t.h == t.gh) {
-        glBindFramebuffer(GL_FRAMEBUFFER, Framebuffer(&t, nullptr));
+        BindFramebuffer(Framebuffer(&t, nullptr));
     } else {
         // an upscaled target: brought down to the console's size first
-        cache_.Forget();
+        Forget();
         GLuint to = Scratch(t.gw, t.gh);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, Framebuffer(&t, nullptr));
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
         glDisable(GL_SCISSOR_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glBlitFramebuffer(0, 0, GLint(t.w), GLint(t.h), 0, 0, GLint(t.gw), GLint(t.gh), GL_COLOR_BUFFER_BIT, GL_LINEAR);
-        glBindFramebuffer(GL_FRAMEBUFFER, to);
+        framebuffer_ = kUnknown;
+        BindFramebuffer(to);
     }
     glReadPixels(0, 0, GLsizei(t.gw), GLsizei(t.gh), GL_BGRA, GL_UNSIGNED_BYTE, px.data());
     bound_rt_ = bound_ds_ = nullptr;
@@ -2178,14 +2415,14 @@ void GlBackend::Sync(uint32_t data, uint32_t) {
 }
 
 void GlBackend::FullScreen(GLuint program) {
-    cache_.Forget();
+    Forget();
     glUseProgram(program);
     for (int r = 0; r < 16; r++) glDisableVertexAttribArray(GLuint(r));
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 void GlBackend::Blit(GLuint tex, float gamma, bool alpha, bool flip) {
-    cache_.Forget();
+    Forget();
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
     glBindSampler(0, 0);
@@ -2261,6 +2498,10 @@ void GlBackend::LogPerf() {
          "constants %.1f, texture bindings %.1f (guest textures %.1f, %.1f copies of the target drawn into %.1f, %.1f depth "
          "views)", p.d_setup / n, p.d_tex / n, p.d_prog / n, p.d_state / n, p.d_consts / n, p.d_bind / n, p.t_guest / n,
          double(p.feedbacks) / n, p.t_feedback / n, double(p.zcolours) / n);
+    LOGI("perf: sent per frame: %.0f programs, %.0f framebuffers, %.0f textures, %.0f samplers, %.0f vertex layouts, %.0f vertex "
+         "buffers, %.0f constant blocks | vertices %.0f KB, indices %.0f KB, constants %.0f KB", p.b_program / n, p.b_target / n,
+         p.b_tex / n, p.b_sampler / n, p.b_layout / n, p.b_vertex / n, p.b_const / n, p.vertex_bytes / n / 1024, p.index_bytes / n / 1024,
+         p.const_bytes / n / 1024);
     if (p.gpu_frames)
         LOGI("perf: the GPU %.1f ms a frame (from swap to swap, its waits for the CPU's commands counted)", p.gpu / double(p.gpu_frames));
     LOGI("perf: %.1f fps, %.1f ms/frame: draws %.1f (assemble %.1f, textures %.1f, shaders %.1f, submit %.1f), clear %.1f, "
@@ -2368,6 +2609,7 @@ void GlBackend::Present(const Surface& front) {
     }
     uint32_t sw = 1280, sh = 720;
     host_->ScreenSize(sw, sh);
+    framebuffer_ = kUnknown;
     glBindFramebuffer(GL_FRAMEBUFFER, host_->ScreenFramebuffer());
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
@@ -2383,7 +2625,7 @@ void GlBackend::Present(const Surface& front) {
     if (t) PresentFrame(*t, sw, sh);
     bound_rt_ = bound_ds_ = nullptr;
     host_->Presented(uint32_t(frame_draws_));
-    cache_.Forget();  // the host may have drawn too
+    Forget();  // the host may have drawn too
     perf_.present += Ms(t0);
     // GLGPUTIME=1 (test builds): the GPU's time a frame. Not on the Switch: there, checking a query's result makes
     // Mesa's nouveau driver kick the GPU's command buffer in the middle of the frame
@@ -2443,7 +2685,7 @@ void GlBackend::GpuTimer() {
 void GlBackend::PresentFrame(Target& t, uint32_t sw, uint32_t sh) {
     constexpr float aspect = 4.0f / 3.0f;
     float vw = std::min(float(sw), sh * aspect), vh = vw / aspect;
-    cache_.Forget();
+    Forget();
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, lut_);
     glBindSampler(1, 0);
@@ -2504,17 +2746,19 @@ void GlBackend::ApplyPicture() {
     if (!max_texture_) glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_);  // once: this runs every frame
     height = std::clamp<uint32_t>(height, guest_h_, uint32_t(std::max<GLint>(max_texture_, 4096)) * guest_h_ / 4096);
     float sy = float(height) / float(guest_h_), sx = sy;
+    // a frame's first draw checks everything again
+    stale_ = kStaleAll;
     if (sx == sx_ && sy == sy_) return;
     sx_ = sx;
     sy_ = sy;
     LOGI("gl: render scale %.3f x %.3f (%ux%u for the %ux%u frame)", sx_, sy_, ScaledSize(guest_w_, sx_), ScaledSize(guest_h_, sy_),
          guest_w_, guest_h_);
-    cache_.Forget();
+    Forget();
     for (auto& [key, t] : targets_) Rescale(t);
     for (const Spare& p : spares_) DeleteTarget(p.tex, p.fb);
     spares_.clear();
     glPointSize(std::max(1.0f, std::round(std::max(sx_, sy_))));  // a point covers its console pixel
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    framebuffer_ = kUnknown;
     bound_rt_ = bound_ds_ = nullptr;
 }
 
@@ -2571,7 +2815,8 @@ GLuint GlBackend::Scratch(uint32_t w, uint32_t h) {
         glBindTexture(GL_TEXTURE_2D, scratch_tex_);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(w), GLsizei(h), 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, scratch_fbo_);
+        framebuffer_ = kUnknown;
+        BindFramebuffer(scratch_fbo_);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scratch_tex_, 0);
         scratch_w_ = w;
         scratch_h_ = h;

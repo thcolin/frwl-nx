@@ -634,6 +634,7 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
 
 constexpr uint32_t kMuxConstant = 3;
 constexpr uint32_t kViewportOffsetConstant = 59;  // c-37: constants start at c-96
+constexpr uint32_t kConstants = 192;
 
 bool ReadsViewportOffset(const std::vector<uint32_t>& prog) {
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
@@ -644,6 +645,29 @@ bool ReadsViewportOffset(const std::vector<uint32_t>& prog) {
         if (constant && !relative && k.f(1, 13, 8) == kViewportOffsetConstant) return true;
     }
     return false;
+}
+
+void ScanProgram(VertexShader& vs) {
+    if (vs.scanned) return;
+    vs.reads_offset = ReadsViewportOffset(vs.program);
+    uint32_t first = kConstants, last = 0;
+    for (size_t n = 0; n + 4 <= vs.program.size(); n += 4) {
+        Tok k{&vs.program[n]};
+        uint32_t mac = k.f(1, 21, 4), ilu = k.f(1, 25, 3);
+        // the operands the two operations read (MacExpr, IluExpr), and those of them Src takes from the constants
+        bool a = mac >= 1 && mac <= 13, b = mac == 2 || (mac >= 4 && mac <= 12), c = mac == 3 || mac == 4 || ilu;
+        auto constant = [](uint32_t mux) { return mux != 1 && mux != 2; };
+        if ((a && constant(k.f(2, 26, 2))) || (b && constant(k.f(2, 11, 2))) || (c && constant(k.f(3, 28, 2)))) {
+            uint32_t r = std::min(k.f(1, 13, 8), kConstants - 1);
+            bool indexed = k.f(3, 1, 1);  // by a0: any of them
+            first = indexed ? 0 : std::min(first, r);
+            last = indexed ? kConstants - 1 : std::max(last, r);
+        }
+        if (k.f(3, 0, 1)) break;  // last instruction
+    }
+    vs.first_constant = uint8_t(first < kConstants ? first : 1);
+    vs.last_constant = uint8_t(first < kConstants ? last : 0);
+    vs.scanned = true;
 }
 
 std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, uint64_t decode) {
