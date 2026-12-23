@@ -1049,6 +1049,8 @@ private:
     Clock::time_point frame_end_ = Clock::now();
     Perf frame_perf_;
     uint64_t hitches_logged_ = 0, total_warmed_ = 0;
+    double warm_ms_ = 0;  // spent on the shader list since the start
+    const Clock::time_point started_ = Clock::now();
     double frame_avg_ = 33.0;  // recent frames, ms
     void Warm(double budget_ms);
     void LogHitch(double frame_ms);
@@ -2488,8 +2490,12 @@ void GlBackend::Warm(double budget_ms) {
         perf_.warmed++;
         total_warmed_++;
     }
-    perf_.warm += Ms(t0);
-    if (!shader_list_.Left()) LOGI("gl: %llu programs built ahead from the shader list", (unsigned long long)total_warmed_);
+    double ms = Ms(t0);
+    perf_.warm += ms;
+    warm_ms_ += ms;
+    if (!shader_list_.Left())
+        LOGR("gl: shader list done: %llu programs built ahead in %.1f s of work, %.1f s after the renderer started",
+             (unsigned long long)total_warmed_, warm_ms_ / 1000, Ms(started_) / 1000);
 }
 
 // a frame that took much longer than the game's pace, and what it was spent on
@@ -2660,8 +2666,9 @@ void GlBackend::Present(const Surface& front) {
     double pace = 16.667 * std::max<uint32_t>(blanks_, 1);
     if (frame_ > 2 && frame_ms > std::max(pace * 1.5 + 10.0, frame_avg_ * 1.8)) LogHitch(frame_ms);
     frame_avg_ += (std::min(frame_ms, 250.0) - frame_avg_) * 0.1;
-    // the shader list: more while the game draws little (logos, menus, loading)
-    Warm(frame_draws_ < 64 ? 12.0 : 2.0);
+    // the shader list, only while the game draws little (language screen, logos, films, loading): a program takes the
+    // console 70 ms or more, so a frame has time for one whatever the budget
+    if (frame_draws_ < 64) Warm(12.0);
     shader_list_.Flush();
     frame_++;
     frame_draws_ = 0;
