@@ -2628,7 +2628,7 @@ void DrawOverlay(int slot, const uint32_t* rgba, uint32_t w, uint32_t h, int x, 
         program = Link(Compile(GL_VERTEX_SHADER, glsl::kFullScreenVertex), Compile(GL_FRAGMENT_SHADER, kBlitFragment));
         if (!program) return;
         opts = glGetUniformLocation(program, "opts");
-        glGenTextures(4, tex);
+        glGenTextures(kOverlaySlots, tex);
         glGenVertexArrays(1, &vao);
     }
     GLint old_vao = 0;

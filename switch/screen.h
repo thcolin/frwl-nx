@@ -52,7 +52,7 @@ int TextWidth(const std::string& s, int scale = 1);
 // over the game's frames and the text screen, blended by its alpha, at x, y on the 1280x720 screen: layer 0 the
 // frame-rate counter, 1 the debug menu. Any thread; an empty canvas takes the layer away. Drawn in that order, the
 // higher over the lower.
-constexpr int kLayers = 2;  // glr::kOverlaySlots
+constexpr int kLayers = 2;  // glr::kOverlaySlots, checked in screen.cpp
 void SetOverlay(int layer, const Canvas& c, int x, int y);
 
 // GL mode, for the renderer

@@ -71,6 +71,7 @@ struct Layer {
     int x = 0, y = 0;
     uint64_t version = 0;
 };
+static_assert(kLayers == glr::kOverlaySlots);
 Layer g_layers[kLayers];
 
 // a's pixels over dst by their alpha (framebuffer mode)
