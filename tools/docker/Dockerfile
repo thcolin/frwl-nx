@@ -8,3 +8,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY tools/switch/build_libuam.sh /tmp/libuam/tools/switch/build_libuam.sh
 RUN WORK=/tmp/libuam/work bash /tmp/libuam/tools/switch/build_libuam.sh && rm -rf /tmp/libuam
+# deko3d : la 0.5.0 de devkitPro n'a ni l'orientation de l'axe Y, ni les correctifs de son dépôt depuis
+RUN git clone -q https://github.com/fincs/dekotools.git /tmp/dekotools && cd /tmp/dekotools \
+    && git checkout -q c15523cea963c04fad77a46f23c3a96d26a86ab9 \
+    && meson setup build && ninja -C build install && rm -rf /tmp/dekotools
+RUN git clone -q https://github.com/devkitPro/deko3d.git /tmp/deko3d && cd /tmp/deko3d \
+    && git checkout -q 373bfd43d8b2d805fa2eb7d406dbb823032df958 \
+    && export DEVKITPRO=/opt/devkitpro PATH=/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:$PATH \
+    && make -j4 && make install && rm -rf /tmp/deko3d
