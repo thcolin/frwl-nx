@@ -102,9 +102,8 @@ void LoadSettings() {
             int n = std::atoi(v.c_str());
             if (n >= 0 && n <= 100) s.volume = uint32_t(n);
         } else if (k == "renderer") {
-            s.renderer = v == "cpu" ? Renderer::Cpu : v == "deko3d" ? Renderer::Deko3d : Renderer::OpenGl;
-        } else if (k == "deko3d_failed") {
-            s.deko3d_failed = On(v, false);
+            s.renderer = v == "cpu" ? Renderer::Cpu : Renderer::OpenGl;
+            s.deko3d_ignored = v == "deko3d";
         } else if (k == "render_thread") {
             s.render_thread = On(v, true);
         } else if (k == "skip_intros") {
@@ -139,9 +138,7 @@ void SaveSettings() {
       << "counter=" << (s.counter == Counter::Full ? "full" : s.counter == Counter::Fps ? "fps" : "off")
       << "         # the frame-rate counter: off, fps, full\n"
       << "volume=" << s.volume << "          # percent\n"
-      << "renderer=" << (s.renderer == Renderer::Cpu ? "cpu   " : s.renderer == Renderer::OpenGl ? "opengl" : "deko3d")
-      << "     # opengl, deko3d (experimental), cpu\n"
-      << "deko3d_failed=" << (s.deko3d_failed ? "yes" : "no ") << "  # deko3d stopped in its first minute: OpenGL until deko3d is chosen again\n"
+      << "renderer=" << (s.renderer == Renderer::Cpu ? "cpu   " : "opengl") << "     # opengl, cpu\n"
       << "render_thread=" << (s.render_thread ? "on" : "off") << "\n"
       << "skip_intros=" << (s.skip_intros ? "on" : "off") << "     # no logos nor legal screen at the start\n"
       << "open_missions=" << (s.open_missions ? "on" : "off") << "   # every mission can be chosen, for tests\n"

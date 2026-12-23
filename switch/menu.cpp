@@ -245,21 +245,11 @@ void Build() {
     Item ren;
     ren.label = "Renderer";
     ren.get = [](const Settings& s) { return uint32_t(s.renderer); };
-    // choosing deko3d again tries it again after it failed
-    ren.set = [](Settings& s, uint32_t v) {
-        s.renderer = Renderer(v);
-        if (s.renderer == Renderer::Deko3d) s.deko3d_failed = false;
-    };
+    ren.set = [](Settings& s, uint32_t v) { s.renderer = Renderer(v); };
     ren.next_start = true;
-    const bool dk_off = CurrentSettings().renderer == Renderer::Deko3d && CurrentSettings().deko3d_failed;
     ren.choices = {{uint32_t(Renderer::OpenGl), "OpenGL", ""},
-                   {uint32_t(Renderer::Deko3d), dk_off ? "deko3d (OpenGL now)" : "deko3d",
-                    dk_off ? "A start on deko3d stopped in its first minute, so OpenGL draws the game. Choose deko3d "
-                             "again (move away and back) to try it again."
-                           : "Experimental: it can stop at the start on some consoles, the next start then uses OpenGL."},
                    {uint32_t(Renderer::Cpu), "CPU", "Many times slower: only to see whether a fault in the picture comes from the GPU renderer."}};
-    ren.help = "What draws the game: OpenGL through Mesa, or deko3d, the Switch's own API, which asks less of the CPU. "
-               "Held at start: ZL OpenGL, R the CPU renderer.";
+    ren.help = "What draws the game: OpenGL through Mesa, or the CPU. Held at start: R the CPU renderer.";
     g_items.push_back(ren);
 
     Item rt;

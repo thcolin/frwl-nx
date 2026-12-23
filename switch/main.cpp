@@ -125,31 +125,12 @@ int main(int argc, char** argv) {
     appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleepNotify);
     sw::LoadSettings();
     const sw::Settings& settings = sw::StartSettings();
-    // held at start, for this start only: L no sound, R the CPU renderer, ZL OpenGL in place of deko3d (if deko3d's
-    // picture is wrong, a way to the debug menu's Renderer), ZR the GPU renderer on the game's own thread
+    // held at start, for this start only: L no sound, R the CPU renderer, ZR the GPU renderer on the game's own thread
     uint64_t held = HeldAtStart();
     sw::g_no_sound = held & HidNpadButton_L;
     sw::menu::ApplyPicture(settings);
-    // the renderer chosen in the debug menu. deko3d, when a start on it stopped before the game had drawn for a minute
-    // (sw::Deko3dCheck), gives way to OpenGL until it is chosen again
-    sw::Renderer renderer = (held & HidNpadButton_R) ? sw::Renderer::Cpu : settings.renderer;
-    std::string renderer_note;
-    if (renderer == sw::Renderer::Deko3d && (held & HidNpadButton_ZL)) {
-        renderer = sw::Renderer::OpenGl;
-        renderer_note = "OpenGL for this start (ZL held)";
-    }
-    if (renderer == sw::Renderer::Deko3d) {
-        bool stopped = sw::Deko3dCheckFound();
-        if (stopped && !settings.deko3d_failed) {
-            sw::CurrentSettings().deko3d_failed = true;
-            sw::SaveSettings();
-        }
-        if (stopped || settings.deko3d_failed) {
-            renderer_note = stopped ? "the last start on deko3d stopped before the game had drawn for a minute: OpenGL this time and until deko3d is chosen again"
-                                    : "deko3d stopped in its first minute once: OpenGL until deko3d is chosen again in the debug menu";
-            renderer = sw::Renderer::OpenGl;
-        }
-    }
+    // the renderer chosen in the debug menu
+    const sw::Renderer renderer = (held & HidNpadButton_R) ? sw::Renderer::Cpu : settings.renderer;
     sw::Init(renderer);
 
     AppletType at = appletGetAppletType();
@@ -183,7 +164,7 @@ int main(int argc, char** argv) {
     LOGI("switch: started from %s", argc > 0 && argv[0] ? argv[0] : "(no path)");
     LOGI("switch: core mask %llX, sound %s, built for %s SHA-1 %s", (unsigned long long)cores,
          sw::g_no_sound ? "off (L held)" : "on", IMAGE_XBE, kImageSha1);
-    if (!renderer_note.empty()) LOGW("switch: %s", renderer_note.c_str());
+    if (settings.deko3d_ignored) LOGW("switch: renderer=deko3d in settings.ini ignored, it does not work on this port: OpenGL");
     // deko3d is checked from here on: a start that stops before the game has drawn for a minute (Deko3dCheckFound
     // above) uses OpenGL the next time. This step of the start goes onto the card at once
     if (sw::UsingDeko3d()) sw::Deko3dCheckStart();

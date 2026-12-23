@@ -12,7 +12,8 @@ enum class Rumble { Off, Low, Medium, High };
 // the face buttons: by position, as on the Xbox's controller (the game's A is the Switch's B, the bottom one), or by
 // letter, as printed on the Switch's (the game's A is the Switch's A)
 enum class Buttons { Xbox, Switch };
-// what draws the game: deko3d (the Switch's own graphics API, through gl/dk_gl.cpp), OpenGL through Mesa, or the CPU
+// what draws the game: OpenGL through Mesa, or the CPU. deko3d (the Switch's own graphics API, through gl/dk_gl.cpp)
+// does not work with this game: nothing chooses it
 enum class Renderer { Cpu, OpenGl, Deko3d };
 // a clock setting: 0 the system's own clock, kClockAuto the port's choice for the game (ClocksFor), else Hz
 constexpr uint32_t kClockAuto = 0xFFFFFFFFu;
@@ -29,8 +30,9 @@ struct Settings {
     uint32_t mem_hz = 0;
     Counter counter = Counter::Off;
     uint32_t volume = 100;     // percent of the game's sound
-    Renderer renderer = Renderer::OpenGl;  // the next start (deko3d, still experimental, only when chosen)
-    bool deko3d_failed = false;  // deko3d did not get through its first minute: OpenGL until deko3d is chosen again
+    Renderer renderer = Renderer::OpenGl;  // the next start
+    bool deko3d_ignored = false;  // settings.ini asked for deko3d
+    bool deko3d_failed = false;   // deko3d did not get through its first minute (screen.cpp)
     bool render_thread = true; // the GPU renderer on a thread of its own (the next start)
     bool skip_intros = false;  // the logos and the legal screen not shown at the start (the next start)
     bool open_missions = false;  // every mission can be chosen, for tests (the next start)
