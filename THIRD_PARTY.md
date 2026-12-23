@@ -1,7 +1,8 @@
 # Third-party software
 
 The port is built with the following software, with thanks to its authors. The repository is private and holds no
-binary: the `.nro` is built from the owner's copy of the game, with these components in it.
+binary: the `.nro` is built from the owner's copy of the game, with these components in it. Their license texts go
+beside it in [`livraison/LICENSES.txt`](livraison/LICENSES.txt).
 
 ## In the `.nro`
 
@@ -9,7 +10,7 @@ binary: the `.nro` is built from the owner's copy of the game, with these compon
 |---|---|---|---|
 | [SpiderMan2-2004-NX](https://github.com/SantiBros/SpiderMan2-2004-NX) by SantiBros | The Switch layer (`switch/`, `gl/`), the test harness and its changes to the SDK in `sdk/`, without what is Spider-Man 2's | MIT | [`LICENSE`](LICENSE) |
 | [007-Project-Russia](https://github.com/M1LT0N3R2431/007-Project-Russia) by M1LT0N3R2431 | `config/game.toml`; its `src/` comes from the PC port below | MIT | [its LICENSE](https://github.com/M1LT0N3R2431/007-Project-Russia/blob/main/LICENSE) |
-| [007FRWL-XBERecomp](https://github.com/TGP482/007FRWL-XBERecomp) by TGP482 | The DirectSound mixer's effects and Direct3D 8 calls added to `sdk/runtime/xdk/` | none stated | |
+| [007FRWL-XBERecomp](https://github.com/TGP482/007FRWL-XBERecomp) by TGP482 | The DirectSound mixer's effects and Direct3D 8 calls added to `sdk/runtime/xdk/`, the fixed function positions in `gl/`, `src/game/films.cpp` and `intros.cpp` | MIT since 2026-11-05 (`9b77b30`), whose tree holds the files taken here unchanged | [its LICENSE](https://github.com/TGP482/007FRWL-XBERecomp/blob/main/LICENSE) |
 | [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) by TGP482 | The Xbox runtime the game runs on (kernel, Direct3D 8, DirectSound, XAPI), the CPU renderer, and the recompiler that makes the game's C++. In `sdk/`, from commit `99078b1` ([docs/rebase-plan.md](docs/rebase-plan.md)) | MIT | [`sdk/LICENSE`](sdk/LICENSE) |
 | [libnx](https://github.com/switchbrew/libnx) | Nintendo Switch homebrew library, and the font of the start screen | ISC | [libnx's LICENSE.md](https://github.com/switchbrew/libnx/blob/master/LICENSE.md) |
 | [deko3d](https://github.com/devkitPro/deko3d) by fincs | The Switch's graphics API the GPU renderer draws with (from 0.5.0) | zlib | [deko3d's LICENSE](https://github.com/devkitPro/deko3d/blob/master/LICENSE) |
