@@ -26,7 +26,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
-#include "game/films.h"
+#include "game/options.h"
 #include "gpu/backend.h"
 #include "image_symbols.h"
 #include "kernel/game_source.h"
@@ -222,7 +222,8 @@ int main(int argc, char** argv) {
          settings.render_thread ? "on" : "off",
          settings.startup_log ? "on" : "off");
     game::g_skip_intros = settings.skip_intros;
-    LOGI("switch: intros %s", settings.skip_intros ? "skipped" : "shown");
+    game::g_open_missions = settings.open_missions;
+    LOGI("switch: intros %s, missions %s", settings.skip_intros ? "skipped" : "shown", settings.open_missions ? "all open" : "as played");
 
     // the first copy: the release this build was made from when there is one
     kernel::GameCopy& copy = search.copies.front();

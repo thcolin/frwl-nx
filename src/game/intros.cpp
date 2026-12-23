@@ -1,13 +1,10 @@
 // Skip intros: the logo films and the legal screen of the boot flow never start.
 // The flow (flow/flow.flo) runs language, initialload, mgm, eag, legal, then title and the start screen, or London's
 // intro film when there is no save.
-#include <cstdlib>
 #include <cstring>
 
-#include "game/films.h"
+#include "game/options.h"
 #include "xdk/hle.h"
-
-bool game::g_skip_intros = std::getenv("SKIP_INTROS") != nullptr;  // the test build's; the Switch sets its own setting
 
 namespace {
 

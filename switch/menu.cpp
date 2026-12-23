@@ -282,6 +282,15 @@ void Build() {
                   "on A or Start, whatever this says.";
     g_items.push_back(intros);
 
+    Item missions;
+    missions.label = "Open every mission";
+    missions.get = [](const Settings& s) { return uint32_t(s.open_missions); };
+    missions.set = [](Settings& s, uint32_t v) { s.open_missions = v != 0; };
+    missions.next_start = true;
+    missions.choices = {{0, "Off", ""}, {1, "On", "For tests: missions out of order spoil the story."}};
+    missions.help = "On: every mission can be chosen on the missions map, played or not. The saved game keeps its own list.";
+    g_items.push_back(missions);
+
     Item log;
     log.label = "Start-up log";
     log.get = [](const Settings& s) { return uint32_t(s.startup_log); };
@@ -297,7 +306,7 @@ void Build() {
     restore.label = "Restore recommended settings";
     restore.help = "480p, 4:3 with black sides, smooth upscaling, standard texture filtering, medium vibration, the Xbox "
                    "button layout, the console's own clocks (no overclock), no counter, full volume, OpenGL on its "
-                   "own thread, the intros shown, no start-up log.";
+                   "own thread, the intros shown, missions as played, no start-up log.";
     g_items.push_back(restore);
 
     Item close;
@@ -373,7 +382,8 @@ void Activate(Item& it) {
 bool RestartPending() {
     const Settings &a = CurrentSettings(), &b = StartSettings();
     return a.renderer != b.renderer || a.render_thread != b.render_thread ||
-           a.skip_intros != b.skip_intros || a.startup_log != b.startup_log;
+           a.skip_intros != b.skip_intros || a.open_missions != b.open_missions ||
+           a.startup_log != b.startup_log;
 }
 
 std::vector<std::string> Wrap(const std::string& s, size_t chars) {

@@ -33,6 +33,7 @@ struct Settings {
     bool deko3d_failed = false;  // deko3d did not get through its first minute: OpenGL until deko3d is chosen again
     bool render_thread = true; // the GPU renderer on a thread of its own (the next start)
     bool skip_intros = false;  // the logos and the legal screen not shown at the start (the next start)
+    bool open_missions = false;  // every mission can be chosen, for tests (the next start)
     bool startup_log = false;  // the newest log lines on screen while the game starts (the next start)
 };
 
