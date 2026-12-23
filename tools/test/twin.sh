@@ -1,7 +1,7 @@
 #!/bin/bash
 # twin.sh [commit]: the harness with two GL renderers in it, this tree's and the one of an earlier commit (9ba8887), fed
 # the same draws and compared pixel by pixel (sdk/harness/gl_twin.h). Run in the build image, from the repository.
-#   env: OUT (out/twin), JOBS (6), OLD (a folder holding the earlier commit's files, when git is not in the image)
+#   env: OUT (out/twin), JOBS (6), FLAGS (more compile and link flags, such as -fsanitize=address), OLD (a folder holding the earlier commit's files, when git is not in the image)
 # The earlier renderer keeps its own copy of what it is built on: the vertex assembly, the texture formats, the keys.
 set -e
 R=$(cd "$(dirname "$0")/../.." && pwd); cd "$R"
@@ -47,6 +47,6 @@ for f in vertex texture; do
 done
 # an object is rebuilt when its source is newer: these two only include theirs
 for f in "$R"/gl/*.cpp "$R"/gl/*.h; do [ "$f" -nt "$OUT/twin_new.cpp" ] && touch "$OUT/twin_new.cpp"; done
-JOBS=${JOBS:-6} LIBS=-lEGL ARCH="-march=armv8-a+crc+crypto" DEFS="-DXBE_SEGMENTED=1 -DXBE_GL_HARNESS -DXBE_GL_TWIN" \
+JOBS=${JOBS:-6} LIBS=-lEGL LDFLAGS=$FLAGS ARCH="-march=armv8-a+crc+crypto" DEFS="-DXBE_SEGMENTED=1 -DXBE_GL_HARNESS -DXBE_GL_TWIN $FLAGS" \
     bash sdk/harness/build.sh -r . -g generated/game -o "$OUT" -G out/harness/gen -n frwl -e gl/gl_api.cpp -e gl/glsl.cpp \
     -e "$OUT/twin_new.cpp" -e "$OUT/twin_old.cpp" -e "$OUT/twin_old_vertex.cpp" -e "$OUT/twin_old_texture.cpp"

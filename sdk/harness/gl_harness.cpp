@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -50,7 +51,25 @@ public:
         if (ctx_ != EGL_NO_CONTEXT) return eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx_);
         setenv("ST_DEBUG", "precompile", 0);  // as the Switch build: programs made when linked
         auto get_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
-        if (get_display) dpy_ = get_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+        if (get_display && own_) dpy_ = get_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+        // The other renderer of a twin run is drawn from another thread. Two contexts of one display share llvmpipe's
+        // screen, where each looks through the draws the other is adding with nothing to stop it (llvmpipe_flush_resource,
+        // Mesa 22.3.6), and crashes: this one gets a display of its own, on the software device.
+        if (get_display && !own_) {
+            auto devices = reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(eglGetProcAddress("eglQueryDevicesEXT"));
+            auto extensions = reinterpret_cast<PFNEGLQUERYDEVICESTRINGEXTPROC>(eglGetProcAddress("eglQueryDeviceStringEXT"));
+            EGLDeviceEXT all[8];
+            EGLint count = 0;
+            if (devices && extensions && devices(8, all, &count))
+                for (EGLint i = 0; i < count && !dpy_; i++) {
+                    const char* e = extensions(all[i], EGL_EXTENSIONS);
+                    if (e && std::strstr(e, "EGL_MESA_device_software")) dpy_ = get_display(EGL_PLATFORM_DEVICE_EXT, all[i], nullptr);
+                }
+            if (!dpy_) {
+                LOGE("gl harness: no display of its own for the other renderer");
+                return false;
+            }
+        }
         if (!dpy_) dpy_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (!dpy_ || !eglInitialize(dpy_, nullptr, nullptr)) {
             LOGE("gl harness: no EGL display");
