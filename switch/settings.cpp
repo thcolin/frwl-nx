@@ -107,6 +107,8 @@ void LoadSettings() {
             s.deko3d_failed = On(v, false);
         } else if (k == "render_thread") {
             s.render_thread = On(v, true);
+        } else if (k == "skip_intros") {
+            s.skip_intros = On(v, false);
         } else if (k == "startup_log") {
             s.startup_log = On(v, false);
         }
@@ -137,6 +139,7 @@ void SaveSettings() {
       << "     # opengl, deko3d (experimental), cpu\n"
       << "deko3d_failed=" << (s.deko3d_failed ? "yes" : "no ") << "  # deko3d stopped in its first minute: OpenGL until deko3d is chosen again\n"
       << "render_thread=" << (s.render_thread ? "on" : "off") << "\n"
+      << "skip_intros=" << (s.skip_intros ? "on" : "off") << "     # no logos nor legal screen at the start\n"
       << "startup_log=" << (s.startup_log ? "on" : "off") << "     # the log on screen while the game starts\n";
     std::string text = o.str();
     std::string tmp = std::string(kFile) + ".new";

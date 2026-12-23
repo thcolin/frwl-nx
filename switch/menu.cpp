@@ -272,6 +272,16 @@ void Build() {
               "turns it off for that start only.";
     g_items.push_back(rt);
 
+    Item intros;
+    intros.label = "Skip intros";
+    intros.get = [](const Settings& s) { return uint32_t(s.skip_intros); };
+    intros.set = [](Settings& s, uint32_t v) { s.skip_intros = v != 0; };
+    intros.next_start = true;
+    intros.choices = {{0, "Off", ""}, {1, "On", ""}};
+    intros.help = "On: the logos, the legal screen and the opening titles are not shown at the start. Any film also ends "
+                  "on A or Start, whatever this says.";
+    g_items.push_back(intros);
+
     Item log;
     log.label = "Start-up log";
     log.get = [](const Settings& s) { return uint32_t(s.startup_log); };
@@ -287,7 +297,7 @@ void Build() {
     restore.label = "Restore recommended settings";
     restore.help = "480p, 4:3 with black sides, smooth upscaling, standard texture filtering, medium vibration, the Xbox "
                    "button layout, the console's own clocks (no overclock), no counter, full volume, OpenGL on its "
-                   "own thread, no start-up log.";
+                   "own thread, the intros shown, no start-up log.";
     g_items.push_back(restore);
 
     Item close;
@@ -363,7 +373,7 @@ void Activate(Item& it) {
 bool RestartPending() {
     const Settings &a = CurrentSettings(), &b = StartSettings();
     return a.renderer != b.renderer || a.render_thread != b.render_thread ||
-           a.startup_log != b.startup_log;
+           a.skip_intros != b.skip_intros || a.startup_log != b.startup_log;
 }
 
 std::vector<std::string> Wrap(const std::string& s, size_t chars) {
