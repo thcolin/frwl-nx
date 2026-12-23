@@ -1566,7 +1566,6 @@ void GlBackend::ApplyState(const State& s, const Assembled& a) {
         x1 = std::min(x1, int(s.scissors[2]));
         y1 = std::min(y1, int(s.scissors[3]));
     }
-    x0 *= int(s.aa_x), x1 *= int(s.aa_x), y0 *= int(s.aa_y), y1 *= int(s.aa_y);  // samples
     x0 = std::clamp(ScaledCoord(x0, kx), 0, int(w));
     x1 = std::clamp(ScaledCoord(x1, kx), 0, int(w));
     y0 = std::clamp(ScaledCoord(y0, ky), 0, int(h));
@@ -2039,9 +2038,8 @@ void GlBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint
         }
         float kx = float(t->w) / float(t->gw), ky = float(t->h) / float(t->gh);
         for (auto& r : area) {
-            int ax = int(s.aa_x), ay = int(s.aa_y);  // the title's pixels to samples, then to the target's
-            int x0 = std::clamp(ScaledCoord(r[0] * ax, kx), 0, int(t->w)), y0 = std::clamp(ScaledCoord(r[1] * ay, ky), 0, int(t->h));
-            int x1 = std::clamp(ScaledCoord(r[2] * ax, kx), 0, int(t->w)), y1 = std::clamp(ScaledCoord(r[3] * ay, ky), 0, int(t->h));
+            int x0 = std::clamp(ScaledCoord(r[0], kx), 0, int(t->w)), y0 = std::clamp(ScaledCoord(r[1], ky), 0, int(t->h));
+            int x1 = std::clamp(ScaledCoord(r[2], kx), 0, int(t->w)), y1 = std::clamp(ScaledCoord(r[3], ky), 0, int(t->h));
             if (x1 <= x0 || y1 <= y0) continue;
             glScissor(x0, y0, x1 - x0, y1 - y0);
             glClear(bits);

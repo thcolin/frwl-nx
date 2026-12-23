@@ -1078,9 +1078,6 @@ void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags,
             int x = int(s.viewport.x), y = int(s.viewport.y);
             area.push_back({x, y, x + int(s.viewport.w), y + int(s.viewport.h)});
         }
-        for (auto& r : area) {  // the title's pixels to samples
-            r[0] *= int(s.aa_x), r[2] *= int(s.aa_x), r[1] *= int(s.aa_y), r[3] *= int(s.aa_y);
-        }
         for (auto& r : area)
             for (int y = std::max(r[1], 0); y < std::min<int>(r[3], int(p.h)); y++)
                 for (int x = std::max(r[0], 0); x < std::min<int>(r[2], int(p.w)); x++) fn(uint32_t(x), uint32_t(y));
@@ -1350,7 +1347,6 @@ void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const u
         right = std::min(right, int(s.scissors[2]));
         bottom = std::min(bottom, int(s.scissors[3]));
     }
-    left *= int(s.aa_x), right *= int(s.aa_x), top *= int(s.aa_y), bottom *= int(s.aa_y);
     left = std::max(left, 0);
     top = std::max(top, 0);
     right = std::min(right, int(gw));

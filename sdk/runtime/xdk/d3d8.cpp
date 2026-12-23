@@ -237,6 +237,11 @@ void UpdateAntiAlias() {
                   x, y, mode);
     g_state.aa_x = x;
     g_state.aa_y = y;
+    // the library makes up for them in all it places (D3D_CommonSetMultiSampleModeAndScale): the scale its viewport reads
+    float sx = 1.0f / float(x), sy = 1.0f / float(y);
+    std::memcpy(HostPtr(kDevice + kDevSuperX), &sx, 4);
+    std::memcpy(HostPtr(kDevice + kDevSuperY), &sy, 4);
+    UpdateViewportConstants();
 }
 
 void SetComplex(uint32_t rs, uint32_t v) {
@@ -344,8 +349,6 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     SetDev(kDevBackBuffer, g_buffers[1]);
     SetDev(kDevFrontBuffer, g_buffers[1]);
     float one = 1.0f, zs = g_depth && (R32(g_depth + 12) >> 8 & 0xFF) == 0x30 ? 65535.0f : 16777215.0f;
-    std::memcpy(HostPtr(kDevice + kDevSuperX), &one, 4);
-    std::memcpy(HostPtr(kDevice + kDevSuperY), &one, 4);
     std::memcpy(HostPtr(kDevice + kDevZScale), &zs, 4);
     // fields the library's init sets that inlined library code and the default states read
     if (XDK_CDevice_AutoDepth != xdk::kUnknown) SetDev(XDK_CDevice_AutoDepth, g_depth);
@@ -369,7 +372,6 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
     g_state.rt = SurfaceOf(g_buffers[1]);
     g_state.zs = SurfaceOf(g_depth);
     UpdateAntiAlias();
-    UpdateViewportConstants();
     ApplyDefaultStates(ctx);
     if (a[5]) W32(a[5], kDevice);
     return 0;
