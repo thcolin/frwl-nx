@@ -34,6 +34,7 @@
 #include "switch/clocks.h"
 #include "switch/folders.h"
 #include "switch/menu.h"
+#include "switch/profiler.h"
 #include "switch/rumble.h"
 #include "switch/saves.h"
 #include "switch/screen.h"
@@ -169,6 +170,7 @@ int main(int argc, char** argv) {
     setenv("GAME_DIR", game.c_str(), 1);
     logx::Init((app::ExeDir() / "logs").string(), app::kGame.log);
     sw::StartWatch();
+    if (settings.profile) sw::StartProfiler();
     u64 total = 0, used = 0;
     svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);

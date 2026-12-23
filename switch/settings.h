@@ -35,6 +35,7 @@ struct Settings {
     bool skip_intros = false;  // the logos and the legal screen not shown at the start (the next start)
     bool open_missions = false;  // every mission can be chosen, for tests (the next start)
     bool startup_log = false;  // the newest log lines on screen while the game starts (the next start)
+    bool profile = false;      // the sampling profiler, for tests: only settings.ini turns it on (the next start)
 };
 
 // the recommended ones
