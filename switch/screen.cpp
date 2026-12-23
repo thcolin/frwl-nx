@@ -47,7 +47,6 @@ std::vector<uint32_t> g_canvas;        // the text screen, drawn on the CPU and 
 std::mutex g_lock;  // guards what is waiting for the next Pump, never held while presenting
 std::string g_title, g_detail, g_footer;
 bool g_text_dirty = false;
-std::vector<uint32_t> g_picture;  // a whole screen in place of the text (the pre-launch menu), under g_lock
 std::vector<uint32_t> g_frame;  // the newest game frame
 uint32_t g_frame_w = 0, g_frame_h = 0;
 bool g_frame_dirty = false;
@@ -134,21 +133,11 @@ void Centered(uint32_t* dst, uint32_t stride, int y, const std::string& s, uint3
 }
 
 void DrawText(uint32_t* dst, uint32_t stride, const std::string& title, const std::string& detail, const std::string& footer) {
-    {
-        std::lock_guard<std::mutex> lock(g_lock);
-        if (g_picture.size() == size_t(kWidth) * kHeight) {
-            for (uint32_t y = 0; y < kHeight; y++)
-                std::copy(g_picture.begin() + size_t(y) * kWidth, g_picture.begin() + size_t(y + 1) * kWidth,
-                          dst + size_t(y) * stride);
-            return;
-        }
-    }
     for (uint32_t y = 0; y < kHeight; y++) std::fill(dst + size_t(y) * stride, dst + size_t(y) * stride + kWidth, kBack);
     if (!detail.empty() && detail[0] == kCentered) {
         Centered(dst, stride, 288, title, kTitle, 2);
         Centered(dst, stride, 346, detail.substr(1), kText);
         Centered(dst, stride, int(kHeight) - 72, footer, kGray);
-        Centered(dst, stride, int(kHeight) - 48, "A project by SantiBros", kTitle);
         return;
     }
     int y = 32;
@@ -175,7 +164,6 @@ void DrawText(uint32_t* dst, uint32_t stride, const std::string& title, const st
         start = end + 1;
     }
     Line(dst, stride, 32, int(kHeight) - 72, footer, kText);
-    Line(dst, stride, 32, int(kHeight) - 48, "Spider-Man 2 (Xbox) for Switch - a project by SantiBros", kTitle);
 }
 
 // fit the frame's height to the screen, keep its shape, black bars at the sides
@@ -376,7 +364,6 @@ const std::string& ScreenInfo() { return g_info; }
 
 void Message(const std::string& title, const std::string& detail, const std::string& footer) {
     std::lock_guard<std::mutex> lock(g_lock);
-    g_picture.clear();
     g_title = title;
     g_detail = detail;
     g_footer = footer;
@@ -385,15 +372,6 @@ void Message(const std::string& title, const std::string& detail, const std::str
 
 void Loading(const std::string& title, const std::string& line, const std::string& footer) {
     Message(title, std::string(1, kCentered) + line, footer);
-}
-
-void Picture(const Canvas& c) {
-    std::lock_guard<std::mutex> lock(g_lock);
-    if (c.w == kWidth && c.h == kHeight)
-        g_picture = c.px;
-    else
-        g_picture.clear();
-    g_text_dirty = true;
 }
 
 void Frame(const uint32_t* rgba, uint32_t w, uint32_t h) {
@@ -496,40 +474,6 @@ int Canvas::Text(int x, int y, const std::string& s, uint32_t color, int scale) 
 }
 
 int TextWidth(const std::string& s, int scale) { return int(s.size()) * 16 * scale; }
-
-std::string Cp437(const std::string& utf8) {
-    struct Map {
-        uint32_t cp;
-        char c;
-    };
-    static const Map kMap[] = {
-        {0xE1, '\xA0'}, {0xE9, '\x82'}, {0xED, '\xA1'}, {0xF3, '\xA2'}, {0xFA, '\xA3'}, {0xF1, '\xA4'}, {0xD1, '\xA5'},
-        {0xFC, '\x81'}, {0xDC, '\x9A'}, {0xC9, '\x90'}, {0xA1, '\xAD'}, {0xBF, '\xA8'}, {0xE7, '\x87'}, {0xC7, '\x80'},
-        {0xE0, '\x85'}, {0xE8, '\x8A'}, {0xEC, '\x8D'}, {0xF2, '\x95'}, {0xF9, '\x97'}, {0xE2, '\x83'}, {0xEA, '\x88'},
-        {0xEE, '\x8C'}, {0xF4, '\x93'}, {0xFB, '\x96'}, {0xE4, '\x84'}, {0xEB, '\x89'}, {0xEF, '\x8B'}, {0xF6, '\x94'},
-        {0xC4, '\x8E'}, {0xD6, '\x99'}, {0xDF, '\xE1'}, {0xB7, '\xFA'}, {0xC1, 'A'},     {0xCD, 'I'},     {0xD3, 'O'},
-        {0xDA, 'U'},     {0xC0, 'A'},     {0xC8, 'E'},     {0x2019, '\''},  {0x2014, '-'},   {0x2013, '-'},   {0x2026, '.'},
-    };
-    std::string out;
-    for (size_t i = 0; i < utf8.size();) {
-        uint8_t c = uint8_t(utf8[i]);
-        uint32_t cp = c;
-        size_t len = 1;
-        if (c >= 0xF0 && i + 3 < utf8.size()) cp = (c & 7u) << 18 | (utf8[i + 1] & 0x3Fu) << 12 | (utf8[i + 2] & 0x3Fu) << 6 | (utf8[i + 3] & 0x3Fu), len = 4;
-        else if (c >= 0xE0 && i + 2 < utf8.size()) cp = (c & 15u) << 12 | (utf8[i + 1] & 0x3Fu) << 6 | (utf8[i + 2] & 0x3Fu), len = 3;
-        else if (c >= 0xC0 && i + 1 < utf8.size()) cp = (c & 31u) << 6 | (utf8[i + 1] & 0x3Fu), len = 2;
-        i += len;
-        if (cp < 0x80) {
-            out += char(cp);
-            continue;
-        }
-        char m = '?';
-        for (const Map& e : kMap)
-            if (e.cp == cp) m = e.c;
-        out += m;
-    }
-    return out;
-}
 
 void SetOverlay(int layer, const Canvas& c, int x, int y) {
     if (layer < 0 || layer >= kLayers) return;

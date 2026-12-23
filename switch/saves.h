@@ -1,8 +1,8 @@
 #pragma once
 #include "switch/folders.h"
 
-// A copy of the saves outside the port's folder, in sdmc:/config/SpiderMan2Xbox/save/ (progress/ and data/, as in
-// save/), kept up to date while the game runs. An update that replaces the SpiderMan2Xbox folder, or a port started
+// A copy of the saves outside the port's folder, in sdmc:/config/frwl/save/ (progress/ and data/, as in
+// save/), kept up to date while the game runs. An update that replaces the frwl folder, or a port started
 // from another folder, would otherwise start with no saves: at start, when save/progress has none and the copy has,
 // the copy is put back.
 namespace sw {

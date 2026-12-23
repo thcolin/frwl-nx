@@ -1,5 +1,5 @@
 // What a crash leaves behind on the SD card: logs/crash.txt with the exception, the registers, the program counter
-// as an offset into the .nro (the build's SpiderMan2Xbox.map names it) and return addresses found on the stack.
+// as an offset into the .nro (the build's frwl.map names it) and return addresses found on the stack.
 // Uncaught C++ exceptions are written there too. After the dump the process ends as it would have (svcBreak).
 #include <switch.h>
 
@@ -72,7 +72,7 @@ const char* Desc(u32 d) {
 
 [[noreturn]] void Terminate() {
     g_len = g_logged = 0;
-    Put("Spider-Man 2 (Xbox) test: uncaught C++ exception");
+    Put("frwl: uncaught C++ exception");
     if (std::exception_ptr e = std::current_exception()) {
         try {
             std::rethrow_exception(e);
@@ -100,7 +100,7 @@ extern "C" void __libnx_exception_handler(ThreadExceptionDump* ctx) {
     uintptr_t lo = uintptr_t(&_start), hi = uintptr_t(&__end__);
     auto off = [&](uint64_t a) -> long long { return a >= lo && a < hi ? (long long)(a - lo) : -1; };
     g_len = g_logged = 0;
-    Put("Spider-Man 2 (Xbox) test: crash, %s (desc %X, esr %08X)\n", Desc(ctx->error_desc), ctx->error_desc, ctx->esr);
+    Put("frwl: crash, %s (desc %X, esr %08X)\n", Desc(ctx->error_desc), ctx->error_desc, ctx->esr);
     Put("module %016lX..%016lX\n", (unsigned long)lo, (unsigned long)hi);
     Put("pc  %016lX  offset %llX\n", (unsigned long)ctx->pc.x, off(ctx->pc.x));
     Put("lr  %016lX  offset %llX\n", (unsigned long)ctx->lr.x, off(ctx->lr.x));

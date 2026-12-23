@@ -1,13 +1,16 @@
 # Third-party software
 
-The port is built with the following software, with thanks to its authors. No binary is distributed from this
-repository: the `.nro` is built by each player from their own copy of the game, with these components in it.
+The port is built with the following software, with thanks to its authors. The repository is private and holds no
+binary: the `.nro` is built from the owner's copy of the game, with these components in it.
 
 ## In the `.nro`
 
 | Component | Used for | License | Source / license text |
 |---|---|---|---|
-| [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) by TGP482 | The Xbox runtime the game runs on (kernel, Direct3D 8, DirectSound, XAPI), the CPU renderer, and the recompiler that makes the game's C++. In `sdk/`, with the port's changes ([TECHNICAL.md](docs/TECHNICAL.md#changes-to-the-sdk)) | MIT | [`sdk/LICENSE`](sdk/LICENSE) |
+| [SpiderMan2-2004-NX](https://github.com/SantiBros/SpiderMan2-2004-NX) by SantiBros | The Switch layer (`switch/`, `gl/`), the test harness and its changes to the SDK in `sdk/`, without what is Spider-Man 2's | MIT | [`LICENSE`](LICENSE) |
+| [007-Project-Russia](https://github.com/M1LT0N3R2431/007-Project-Russia) by M1LT0N3R2431 | `config/game.toml`; its `src/` comes from the PC port below | MIT | [its LICENSE](https://github.com/M1LT0N3R2431/007-Project-Russia/blob/main/LICENSE) |
+| [007FRWL-XBERecomp](https://github.com/TGP482/007FRWL-XBERecomp) by TGP482 | The DirectSound mixer's effects and Direct3D 8 calls added to `sdk/runtime/xdk/` | none stated | |
+| [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) by TGP482 | The Xbox runtime the game runs on (kernel, Direct3D 8, DirectSound, XAPI), the CPU renderer, and the recompiler that makes the game's C++. In `sdk/`, from commit `99078b1` ([docs/rebase-plan.md](docs/rebase-plan.md)) | MIT | [`sdk/LICENSE`](sdk/LICENSE) |
 | [libnx](https://github.com/switchbrew/libnx) | Nintendo Switch homebrew library, and the font of the start screen | ISC | [libnx's LICENSE.md](https://github.com/switchbrew/libnx/blob/master/LICENSE.md) |
 | [deko3d](https://github.com/devkitPro/deko3d) by fincs | The Switch's graphics API the GPU renderer draws with (from 0.5.0) | zlib | [deko3d's LICENSE](https://github.com/devkitPro/deko3d/blob/master/LICENSE) |
 | [libuam](https://github.com/averne/libuam) by averne (fincs's UAM as a library, with parts of Mesa) | Compiling the renderer's GLSL for deko3d on the console (from 0.5.0) | zlib; the Mesa parts MIT | [libuam's LICENSE](https://github.com/averne/libuam/blob/master/LICENSE) |
@@ -22,7 +25,7 @@ description ([LZ4 block format](https://github.com/lz4/lz4/blob/dev/doc/lz4_Bloc
 
 ## In the PC tools only
 
-Built on your computer by `build.sh` to make the `.nro`; not part of it. CMake downloads them at the first build.
+Built in Docker to make the `.nro`; not part of it. CMake downloads them at the first build.
 
 | Component | Used for | License |
 |---|---|---|
@@ -34,18 +37,5 @@ Built on your computer by `build.sh` to make the `.nro`; not part of it. CMake d
 | Project | For |
 |---|---|
 | [XbSymbolDatabase](https://github.com/Cxbx-Reloaded/XbSymbolDatabase), [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded), [xemu](https://github.com/xemu-project/xemu) | Finding the XDK's functions in `default.xbe`; how the Xbox and its GPU behave |
-| [extract-xiso](https://github.com/XboxDev/extract-xiso) | Making XISOs to test the disc reader with |
 | [Repackinator / XboxToolkit](https://github.com/Team-Resurgent/Repackinator) by Team Resurgent | The CCI format |
-| [ciso](https://github.com/antangelo/ciso) by antangelo | The CSO format, and CSO files to test with |
-
-## Artwork in this repository
-
-- The banner, the social preview and the install steps (`docs/images/`, drawn by
-  [`tools/art/make_art.py`](tools/art/make_art.py)) use the font [Barlow Condensed](https://github.com/jpt/barlow) by
-  Jeremy Tribby, under the SIL Open Font License 1.1. The font itself is not included.
-- The screenshots and the clip in `docs/images/` show the game running in the port, to illustrate it; the banner's
-  and the social preview's picture is the game's title screen as the port draws it. The icon (`switch/icon.jpg`) is the game's cover art. The game, its art and its characters belong to
-  their owners (Marvel, Sony Pictures, Activision and Treyarch).
-
-The SDK's Windows PC build also uses Dear ImGui and SDL ([`sdk/THIRD_PARTY.txt`](sdk/THIRD_PARTY.txt)); the
-Switch port doesn't.
+| [ciso](https://github.com/antangelo/ciso) by antangelo | The CSO format |

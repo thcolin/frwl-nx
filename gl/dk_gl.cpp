@@ -2317,8 +2317,9 @@ bool Init(std::string& why) {
     DkDeviceMaker dm;
     dkDeviceMakerDefaults(&dm);
     dm.cbDebug = DebugCallback;
-    // GL's conventions: depth -1 to 1, the origin at the lower left (row 0 at the bottom), y up
-    dm.flags = DkDeviceFlags_DepthMinusOneToOne | DkDeviceFlags_OriginLowerLeft | DkDeviceFlags_YAxisPointsUp;
+    // GL's conventions: depth -1 to 1, the origin at the lower left (row 0 at the bottom); y up is deko3d's own, whose
+    // release 0.5.0 has no flag for it
+    dm.flags = DkDeviceFlags_DepthMinusOneToOne | DkDeviceFlags_OriginLowerLeft;
     g->dev = dkDeviceCreate(&dm);
     if (!g->dev) {
         why = "no deko3d device";

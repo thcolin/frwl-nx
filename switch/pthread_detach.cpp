@@ -1,5 +1,5 @@
 // libnx leaves newlib's thread_detach hook unimplemented, so pthread_detach answers ENOSYS and std::thread::detach
-// throws std::system_error ("Function not implemented"): 0.0.2 ended there, at the runtime's first detached thread.
+// throws std::system_error ("Function not implemented").
 // Here a detached thread goes on a list, and a reaper joins each one once its kernel handle signals that it ended;
 // the join frees its stack and handle, as it would for a joined thread.
 #include <switch.h>

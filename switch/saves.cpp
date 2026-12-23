@@ -23,7 +23,7 @@ namespace sw {
 
 namespace {
 
-const fs::path kBackup = "sdmc:/config/SpiderMan2Xbox/save";
+const fs::path kBackup = "sdmc:/config/frwl/save";
 
 Folders g_folders;
 std::mutex g_mirror;  // one copy at a time: the backup thread's, or the one at quit

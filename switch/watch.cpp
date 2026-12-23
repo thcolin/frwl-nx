@@ -1,8 +1,7 @@
 // Two small threads above the game's priority. One writes the log to the SD card every 250 ms, the only thread that
-// does: the others hand it their lines (logx::Background). It also flushes the card's cache then, as 0.0.3's log
-// lost its last lines when a frozen console was reset. The other writes a
-// pulse line every 2 s with the frame and sound counters and, for every guest thread, the kernel or library function
-// it is in, so a hang names the call it hangs in.
+// does: the others hand it their lines (logx::Background). It also flushes the card's cache then: a frozen console
+// that is reset would lose the last lines. The other writes a pulse line every 2 s with the frame and sound counters
+// and, for every guest thread, the kernel or library function it is in, so a hang names the call it hangs in.
 #include <switch.h>
 
 #include <pthread.h>
@@ -82,7 +81,7 @@ void* PulseLoop(void*) {
 
 void StartWatch() {
     // from now on the threads that log only hand their lines over, and this thread writes them to the card: none of
-    // them waits for the SD card any more (in 0.2.1 the game did, and froze for seconds in 16:9 when the card was slow)
+    // them waits for the SD card any more
     logx::Background(true);
     if (!Start(SyncLoop)) logx::Background(false);
     Start(PulseLoop);

@@ -11,8 +11,6 @@
 //   game draws its first picture.
 // - framebuffer: libnx's CPU framebuffer, presented only by the main thread (Pump): the text screens, then the CPU
 //   renderer's frames scaled to the screen's height. Used when GL cannot start, or with R held at start.
-// 0.0.3 swapped libnx's text console for a framebuffer when the first (black) frame came and froze soon after, so
-// there is no console any more; the text is drawn here with the console's font.
 namespace sw {
 
 // deko3d first, then OpenGL through EGL, then the framebuffer; OpenGL first, then the framebuffer; or the framebuffer
@@ -25,10 +23,6 @@ const std::string& ScreenInfo();
 void Message(const std::string& title, const std::string& detail, const std::string& footer);
 // the start screen: a title and one line in the middle, a footer line
 void Loading(const std::string& title, const std::string& line, const std::string& footer);
-// a whole 1280x720 picture (the pre-launch menu's) in place of the text screen until the next Message or Loading;
-// an empty canvas takes it away
-struct Canvas;
-void Picture(const Canvas& c);
 // the window drawn another way from now on: what Init(r) gives (main thread, before the game's renderer starts)
 void Reinit(Renderer r);
 // framebuffer mode: a frame of the game, RGBA8 with red in the low byte, top row first; any thread, copied for the
@@ -54,13 +48,11 @@ struct Canvas {
     int Text(int x, int y, const std::string& s, uint32_t color, int scale = 1);
 };
 int TextWidth(const std::string& s, int scale = 1);
-// UTF-8 text in the font's code page (437): the accented letters it has, the plain letter for those it hasn't
-std::string Cp437(const std::string& utf8);
 
 // over the game's frames and the text screen, blended by its alpha, at x, y on the 1280x720 screen: layer 0 the
-// frame-rate counter, 1 the debug menu, 2 the notices (achievements, the HUD button), 3 photo mode's bar. Any
-// thread; an empty canvas takes the layer away. Drawn in that order, the higher over the lower.
-constexpr int kLayers = 4;
+// frame-rate counter, 1 the debug menu. Any thread; an empty canvas takes the layer away. Drawn in that order, the
+// higher over the lower.
+constexpr int kLayers = 2;
 void SetOverlay(int layer, const Canvas& c, int x, int y);
 
 // GL mode, for the renderer

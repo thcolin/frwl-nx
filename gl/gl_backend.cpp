@@ -38,20 +38,17 @@
 
 namespace glr {
 
-std::atomic<uint8_t> g_photo_filter{0};
-
 using namespace gpu;
 
 namespace {
 
 constexpr uint64_t kStaleFrames = 8;  // frames a target may go unused and still be read back
-// the GLSL this renderer and gl/glsl.cpp make: a new name whenever any program's text changes (the shader list keeps
-// the programs of the last one); "2" is 0.2.0's
-constexpr int kShaderGenerator = 4;
+// the GLSL this renderer and gl/glsl.cpp make: a new number whenever any program's text changes, which starts the
+// shader list over
+constexpr int kShaderGenerator = 1;
 constexpr float kDepth24Max = 16777215.0f;
 constexpr float kUpscaledMin = 1.01f;   // host texels per console texel past rounding: the target is upscaled
 constexpr float kGlowBoxTexels = 3.0f;  // console texels across the box each wide tap averages, as d3d12.cpp's
-constexpr float kWideSqueeze = 0.75f;   // what the game draws flat in its 16:9 picture: 4:3 in the middle
 
 // a guest coordinate or size times a scale, as every target's
 int ScaledCoord(int v, float k) { return int(std::lround(double(v) * k)); }
@@ -255,8 +252,6 @@ struct DrawTextures {
     bool rt[4] = {};       // stage samples a render target
     uint32_t levels[4] = {1, 1, 1, 1};
     float wide[4][2] = {};  // kTexWide: host texels per console texel across and down
-    bool movie = false;     // a stage samples a movie frame (YUY2 or UYVY)
-    bool movie_fill = false;  // in the 16:9 picture that movie fills the width (MovieFit)
 };
 
 // a draw's shaders
@@ -573,14 +568,14 @@ double Ms(Clock::time_point t) { return std::chrono::duration<double, std::milli
 // where a frame's time goes, logged every few seconds: what the Switch's renderer costs
 struct Perf {
     double draw = 0, assemble = 0, textures = 0, shaders = 0, upload = 0, submit = 0, present = 0, sync = 0, clear = 0, report = 0;
-    double swap = 0, warm = 0, squeeze = 0;
+    double swap = 0, warm = 0;
     // a draw's parts: its targets and shaders' keys, its textures' checks, its program, the GL state, the constants,
     // the texture and sampler bindings
     double d_setup = 0, d_tex = 0, d_prog = 0, d_state = 0, d_consts = 0, d_bind = 0;
     double t_feedback = 0, t_guest = 0;  // of the textures' checks: copies of the target drawn into, guest textures
     uint64_t feedbacks = 0;
     uint64_t draws = 0, verts = 0, texups = 0, texup_bytes = 0, newtex = 0, programs = 0, syncs = 0, targets = 0, reports = 0;
-    uint64_t hitches = 0, warmed = 0, zcolours = 0, boxes = 0, box_hits = 0;
+    uint64_t hitches = 0, warmed = 0, zcolours = 0;
     double gpu = 0;          // the GPU's own time for the frames measured (timer queries), and how many
     uint64_t gpu_frames = 0;
 };
@@ -627,12 +622,8 @@ GLuint Link(GLuint vs, GLuint fs) {
 // Mesa has no binary shader cache, and a program built in the middle of play is a stutter.
 class ShaderList {
 public:
-    // name: the list's header line (the shader generator's version). older_generator(line): the shader generator of an
-    // earlier header line's list, 0 a list to start over; its programs are kept, those of an earlier generator than this one
-    // with their text changed by edits_since(it) (what the GLSL changed since: each from replaced by its to, in order)
-    using Edits = std::vector<std::pair<std::string, std::string>>;
-    void Open(const std::string& path, const std::string& name, int generator, const std::function<int(const std::string&)>& older_generator,
-              const std::function<Edits(int)>& edits_since) {
+    // name: the list's header line, a list under another one starts over
+    void Open(const std::string& path, const std::string& name) {
         if (path.empty()) return;
         path_ = path;
         const std::string head = name + "\n";
@@ -643,39 +634,8 @@ public:
             while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) all.append(buf, n);
             std::fclose(f);
         }
-        bool same = all.compare(0, head.size(), head) == 0, older = false;
-        size_t eol = all.find('\n');
-        int kind = same || eol == std::string::npos ? 0 : older_generator(all.substr(0, eol));
-        if (kind) {
-            const Edits edits = kind < generator ? edits_since(kind) : Edits{};
-            const std::string old_head = all.substr(0, eol + 1);
-            older = true;
-            std::string kept = head;
-            size_t at = old_head.size(), changed = 0, programs = 0;
-            for (;;) {
-                size_t vl = 0, fl = 0;
-                int used = 0;
-                if (at >= all.size() || std::sscanf(all.c_str() + at, "@program %zu %zu\n%n", &vl, &fl, &used) != 2 || !used) break;
-                at += size_t(used);
-                if (at + vl + fl > all.size()) break;
-                std::string vs = all.substr(at, vl), fs = all.substr(at + vl, fl);
-                for (const auto& [from, to] : edits) {
-                    for (size_t p = vs.find(from); p != std::string::npos; p = vs.find(from, p + to.size()))
-                        vs.replace(p, from.size(), to), changed++;
-                    for (size_t p = fs.find(from); p != std::string::npos; p = fs.find(from, p + to.size()))
-                        fs.replace(p, from.size(), to), changed++;
-                }
-                char h[64];
-                std::snprintf(h, sizeof h, "@program %zu %zu\n", vs.size(), fs.size());
-                kept += h + vs + fs;
-                programs++;
-                at += vl + fl;
-            }
-            all = std::move(kept);
-            LOGI("gl: the shader list of an earlier version or driver is kept: %zu programs of shader generator %d, %zu changes for "
-                 "this one's", programs, kind, changed);
-        }
-        if (same || older) {
+        bool same = all.compare(0, head.size(), head) == 0;
+        if (same) {
             size_t at = head.size();
             for (;;) {
                 size_t vl = 0, fl = 0;
@@ -692,11 +652,10 @@ public:
         // a list from another driver or shader generator, or one cut short, starts over from what reads whole
         if (!same || valid_ < all.size()) {
             if (FILE* f = std::fopen(path.c_str(), "wb")) {
-                if (same || older) std::fwrite(all.data(), 1, valid_, f);
+                if (same) std::fwrite(all.data(), 1, valid_, f);
                 else std::fwrite(head.data(), 1, head.size(), f);
                 std::fclose(f);
             }
-            if (!same && !older) pending_.clear(), known_.clear();
         }
         LOGI("gl: shader list %s: %zu programs to build ahead", path.c_str(), pending_.size());
     }
@@ -799,372 +758,30 @@ void main() {
     o = vec4(c.rgb, 1.0);
 }
 )";
-// the same with a CRT's look: the CRT filter (crt.x 1 light, 2 strong) and the TV sides' tube (opts.w); a program of its
-// own, so the picture without them costs what it did before
-const char* kPresentCrtFragment = R"(#version 430 core
-in vec2 uv;
-layout(binding = 0) uniform sampler2D img;
-layout(binding = 1) uniform sampler2D lut;
-uniform vec4 opts;  // x gamma, y filter (0 bilinear, 1 box, 2 Catmull-Rom), z box taps per axis, w 1: a CRT's tube
-uniform vec4 step;  // xy: a screen pixel in uv; z the scanlines' period in screen pixels
-uniform vec4 crt;   // x the CRT filter: 0 off, 1 light, 2 strong; y photo mode's filter (photoFilter)
-layout(location = 0) out vec4 o;
-// photo mode's filters (crt.y): 1 black and white, 2 sepia, 3 comic (flat colours, ink lines, halftone dots),
-// 4 vintage film, 5 noir, 6 vivid
-vec3 photoFilter(vec3 c, vec2 t, vec2 u) {
-    float f = crt.y;
-    float l = dot(c, vec3(0.299, 0.587, 0.114));
-    vec2 e = u * 2.0 - 1.0;
-    float vig = 1.0 - smoothstep(0.6, 1.5, length(e * vec2(1.0, 0.85)));
-    if (f == 1.0) return vec3(clamp((l - 0.5) * 1.1 + 0.5, 0.0, 1.0));
-    if (f == 2.0) return clamp(vec3(l * 1.07 + 0.05, l * 0.94 + 0.02, l * 0.72), 0.0, 1.0) * mix(0.85, 1.0, vig);
-    if (f == 3.0) {
-        vec2 px = 1.0 / vec2(textureSize(img, 0));
-        float lx = dot(textureLod(img, t + vec2(px.x, 0.0), 0.0).rgb - textureLod(img, t - vec2(px.x, 0.0), 0.0).rgb, vec3(0.333));
-        float ly = dot(textureLod(img, t + vec2(0.0, px.y), 0.0).rgb - textureLod(img, t - vec2(0.0, px.y), 0.0).rgb, vec3(0.333));
-        float edge = smoothstep(0.08, 0.22, length(vec2(lx, ly)));
-        vec3 q = floor(clamp(mix(vec3(l), c, 1.5), 0.0, 1.0) * 4.0 + 0.5) / 4.0;
-        vec2 cell = fract(gl_FragCoord.xy / 6.0) - 0.5;
-        // (step() is hidden by the uniform of that name)
-        float dots = (length(cell) <= 0.35 * (1.0 - l) && l <= 0.55) ? 1.0 : 0.0;
-        return q * (1.0 - 0.25 * dots) * (1.0 - edge);
-    }
-    if (f == 4.0) {
-        vec3 v = mix(vec3(l), c, 0.55) * vec3(1.08, 1.0, 0.84) + vec3(0.04, 0.03, 0.0);
-        float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-        return clamp(v * mix(0.7, 1.0, vig) + grain * 0.05, 0.0, 1.0);
-    }
-    if (f == 5.0) return vec3(smoothstep(0.12, 0.85, l) * mix(0.55, 1.0, vig));
-    if (f == 6.0) return clamp((mix(vec3(l), c, 1.45) - 0.5) * 1.12 + 0.5, 0.0, 1.0);
-    return c;
-}
-// the CRT filter's curved glass (strong): the picture bulges out, its edges and corners bent in
-vec2 curve(vec2 u) {
-    vec2 c = u * 2.0 - 1.0;
-    c *= 1.0 + vec2(0.030, 0.042) * (c.yx * c.yx);
-    return c * 0.5 + 0.5;
-}
-// the CRT filter: the glow of bright parts, the beam's scanlines (thinner on bright lines, as a beam spreads), an
-// aperture grille's red, green and blue stripes one screen pixel each, the tube's darker edges; brightened back for
-// what the grille and the scanlines take away
-vec3 crtLook(vec3 c, vec2 t, vec2 u) {
-    bool strong = crt.x == 2.0;
-    vec2 px = 1.0 / vec2(textureSize(img, 0));
-    vec3 g = textureLod(img, t + px * vec2(1.5, 0.5), 0.0).rgb + textureLod(img, t + px * vec2(-1.5, -0.5), 0.0).rgb +
-             textureLod(img, t + px * vec2(0.5, -1.5), 0.0).rgb + textureLod(img, t + px * vec2(-0.5, 1.5), 0.0).rgb;
-    g *= 0.25;
-    c += g * g * (strong ? 0.22 : 0.12);
-    float luma = dot(c, vec3(0.299, 0.587, 0.114));
-    float ph = fract(gl_FragCoord.y / step.z), band = 1.0 - abs(ph * 2.0 - 1.0);
-    float scan = 1.0 - (strong ? 0.50 : 0.28) * band * band * (1.0 - 0.45 * clamp(luma, 0.0, 1.0));
-    int col = int(gl_FragCoord.x) % 3;
-    float m = strong ? 0.68 : 0.84;
-    vec3 grille = col == 0 ? vec3(1.0, m, m) : col == 1 ? vec3(m, 1.0, m) : vec3(m, m, 1.0);
-    vec2 e = u * 2.0 - 1.0;
-    float shade = 1.0 - (strong ? 0.32 : 0.18) * smoothstep(0.5, 1.5, length(e * vec2(0.92, 1.0)));
-    return clamp(c * scan * grille * shade * (strong ? 1.42 : 1.18), 0.0, 1.0);
-}
-// the CRT television's screen (the TV sides): the tube's rounded corners in the dark bezel, its edges darker, the
-// scanlines (one dark band every z pixels, a whole number so they stay even) and a faint glare on the glass; with
-// the CRT filter on, its darker edges and scanlines are left to it
-// opts.w 1: the 70s set's round-cornered, bulging tube; 2: the 2000s set's flat-faced one, squarer and evener
-vec3 tube(vec3 c) {
-    bool flat2000 = opts.w == 2.0;
-    vec2 size = 1.0 / step.xy, p = uv * size;
-    float r = size.y * (flat2000 ? 0.018 : 0.045);
-    vec2 q = abs(p - size * 0.5) - (size * 0.5 - r);
-    float corner = length(max(q, 0.0)) - r;
-    vec2 e = uv * 2.0 - 1.0;
-    float shade = 1.0 - (flat2000 ? 0.14 : 0.30) * smoothstep(0.45, 1.45, length(e * vec2(0.92, 1.0)));
-    float phase = fract(gl_FragCoord.y / step.z);
-    float scan = 1.0 - (flat2000 ? 0.10 : 0.16) * smoothstep(0.55, 1.0, 1.0 - abs(phase * 2.0 - 1.0));
-    if (crt.x > 0.0) shade = scan = 1.0;
-    float glare = flat2000 ? 0.03 * (1.0 - smoothstep(0.0, 0.25, abs(uv.y - 0.93))) * smoothstep(0.1, 0.5, uv.x)
-                           : 0.045 * (1.0 - smoothstep(0.0, 0.9, length((uv - vec2(0.22, 0.86)) * vec2(1.0, 1.6))));
-    c = c * shade * scan * (flat2000 ? 1.04 : 1.07) + glare;
-    return mix(c, flat2000 ? vec3(0.015) : vec3(0.025, 0.022, 0.02), smoothstep(-1.0, 1.0, corner));
-}
-vec4 bicubic(vec2 uv) {
-    vec2 size = vec2(textureSize(img, 0)), p = uv * size - 0.5, f = fract(p), c = floor(p) + 0.5;
-    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
-    vec2 a = (c - 1.0) / size, b = (c + w2 / w12) / size, d = (c + 2.0) / size;
-    vec4 r = (textureLod(img, vec2(a.x, a.y), 0.0) * w0.x + textureLod(img, vec2(b.x, a.y), 0.0) * w12.x + textureLod(img, vec2(d.x, a.y), 0.0) * w3.x) * w0.y;
-    r += (textureLod(img, vec2(a.x, b.y), 0.0) * w0.x + textureLod(img, vec2(b.x, b.y), 0.0) * w12.x + textureLod(img, vec2(d.x, b.y), 0.0) * w3.x) * w12.y;
-    r += (textureLod(img, vec2(a.x, d.y), 0.0) * w0.x + textureLod(img, vec2(b.x, d.y), 0.0) * w12.x + textureLod(img, vec2(d.x, d.y), 0.0) * w3.x) * w3.y;
-    return clamp(r, 0.0, 1.0);
-}
-void main() {
-    vec2 u = crt.x == 2.0 ? curve(uv) : uv;
-    vec2 t = vec2(u.x, 1.0 - u.y);
-    vec4 c;
-    if (opts.y == 2.0) {
-        c = bicubic(t);
-    } else if (opts.y == 1.0) {
-        int n = int(opts.z);
-        c = vec4(0.0);
-        for (int y = 0; y < n; y++)
-            for (int x = 0; x < n; x++) c += textureLod(img, t + step.xy * ((vec2(x, y) + 0.5) / float(n) - 0.5), 0.0);
-        c /= float(n * n);
-    } else {
-        c = textureLod(img, t, 0.0);
-    }
-    // the gamma ramp's entry for each channel's 8 bit value, read exactly (sampled at 1.0 the ramp would wrap)
-    if (opts.x > 0.0) {
-        ivec3 i = clamp(ivec3(c.rgb * 255.0 + 0.5), ivec3(0), ivec3(255));
-        c.rgb = vec3(texelFetch(lut, ivec2(i.r, 0), 0).r, texelFetch(lut, ivec2(i.g, 0), 0).g, texelFetch(lut, ivec2(i.b, 0), 0).b);
-    }
-    if (crt.y > 0.0) c.rgb = photoFilter(c.rgb, t, u);
-    if (crt.x > 0.0) {
-        c.rgb = crtLook(c.rgb, t, u);
-        // past the curved glass's edge: the dark bezel
-        vec2 out2 = max(-u, u - 1.0) / step.xy;
-        c.rgb *= 1.0 - smoothstep(-0.5, 0.5, max(out2.x, out2.y));
-    }
-    if (opts.w > 0.0) c.rgb = tube(c.rgb);
-    o = vec4(c.rgb, 1.0);
-}
-)";
 // a 4:3 picture's sides, over the whole screen before the picture goes in the middle: the picture zoomed to the
-// screen's width, blurred (a small mip level, nine taps) and dimmed; or a spider web drawn here, a corner each side
+// screen's width, blurred (a small mip level, nine taps) and dimmed
 const char* kSidesFragment = R"(#version 430 core
 in vec2 uv;
 layout(binding = 0) uniform sampler2D img;
 layout(binding = 1) uniform sampler2D lut;
-uniform vec4 opts;  // x 1 blur, 2 web, 3 the web in the suit's colours, 4 a 70s CRT television, 5 a 2000s one; y the
-                    // blur's mip level;
-                    // z the screen's aspect over the picture's; w gamma
-uniform vec4 screen;  // xy the screen in pixels
+uniform vec4 opts;  // y the blur's mip level; z the screen's aspect over the picture's; w gamma
 layout(location = 0) out vec4 o;
-float line(float d, float width) { return 1.0 - smoothstep(width * 0.5, width * 0.5 + 1.0, abs(d)); }
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-float fbm(vec2 p) { return 0.5 * noise(p) + 0.25 * noise(p * 2.03) + 0.125 * noise(p * 4.11) + 0.0625 * noise(p * 8.07); }
-// inside a rounded box (centre c, half size h, radius r): 1 inside, 0 outside, a pixel's soft edge
-float box(vec2 p, vec2 c, vec2 h, float r) {
-    vec2 q = abs(p - c) - (h - r);
-    return 1.0 - smoothstep(-0.5, 0.5, length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r);
-}
-// a round control knob at c, radius r: ridged dark plastic, a bright pointer at angle a (from straight up)
-vec3 knob(vec3 c, vec2 p, vec2 at, float r, float a, float s) {
-    vec2 d = p - at;
-    float dist = length(d), ang = atan(d.x, -d.y);
-    // its shadow on the panel, the tick marks around it
-    c *= 1.0 - 0.45 * (1.0 - smoothstep(r, r + 7.0 * s, length(d - vec2(2.5, 3.5) * s)));
-    float ring = step(r + 4.0 * s, dist) * step(dist, r + 9.0 * s);
-    float onTick = abs(fract(ang / 6.2831853 * 12.0) - 0.5) * 2.0;  // 1 on one of the 12 ticks
-    c = mix(c, vec3(0.12, 0.11, 0.10), ring * smoothstep(0.72, 0.9, onTick) * 0.9);
-    float inside = 1.0 - smoothstep(r - 0.75, r + 0.75, dist);
-    float ridges = 0.5 + 0.5 * sin(ang * 28.0);
-    vec3 k = mix(vec3(0.07, 0.065, 0.06), vec3(0.16, 0.15, 0.14), ridges * smoothstep(r * 0.72, r * 0.8, dist));
-    k += 0.10 * (1.0 - smoothstep(0.0, r, length(d + vec2(0.35, 0.4) * r)));  // light from the top left
-    float cap = 1.0 - smoothstep(r * 0.70 - 0.75, r * 0.70 + 0.75, dist);
-    k = mix(k, vec3(0.20, 0.19, 0.18) + 0.08 * (1.0 - smoothstep(0.0, r * 0.7, length(d + vec2(0.25, 0.3) * r))), cap);
-    vec2 dir = vec2(sin(a), -cos(a));
-    float along = dot(d, dir), across = abs(d.x * dir.y - d.y * dir.x);
-    float pointer = step(r * 0.15, along) * step(along, r * 0.66) * (1.0 - smoothstep(1.2 * s, 2.2 * s, across));
-    k = mix(k, vec3(0.86, 0.84, 0.78), pointer);
-    return mix(c, k, inside);
-}
-// an old CRT television around the picture: a walnut cabinet, the dark bezel round the tube, the speaker's cloth on
-// the left, the controls on the right (channel and volume knobs, the power button and its light, the speaker's slots)
-vec3 television(vec2 p) {
-    float s = screen.y / 720.0, bar = (screen.x - screen.x / opts.z) * 0.5;
-    bool left = p.x < screen.x * 0.5;
-    float x = left ? bar - p.x : p.x - (screen.x - bar);  // from the picture's edge outwards
-    float w = bar;
-    // walnut: grain along the cabinet, darker rings, a varnish's sheen from the top
-    vec2 g = vec2(p.x * 0.012, p.y * 0.0021) / s;
-    float grain = fbm(vec2(g.x * 3.0 + fbm(g * 3.0) * 2.5, g.y * 38.0));
-    float rings = 0.5 + 0.5 * sin((g.x * 9.0 + fbm(g * 2.0 + 7.0) * 6.0) * 6.2831853);
-    vec3 wood = mix(vec3(0.20, 0.105, 0.05), vec3(0.42, 0.24, 0.12), grain);
-    wood *= 0.82 + 0.18 * rings;
-    wood *= 0.9 + 0.22 * (1.0 - p.y / screen.y);
-    vec3 c = wood;
-    // the bezel round the tube: dark, a bevel lit on its outer edge
-    float bez = 18.0 * s;
-    if (x < bez) {
-        c = vec3(0.045, 0.04, 0.038) + 0.05 * smoothstep(bez - 3.0 * s, bez, x);
-    } else {
-        c *= 1.0 - 0.5 * (1.0 - smoothstep(bez, bez + 10.0 * s, x));  // the bezel's shadow on the wood
-    }
-    // the cabinet's outer edge, rounded
-    c *= 0.65 + 0.35 * smoothstep(0.0, 14.0 * s, w - x);
-    vec2 lp = vec2(x, p.y);
-    float pw = w - bez - 30.0 * s, cx = bez + 12.0 * s + pw * 0.5;
-    if (left) {
-        // the speaker: woven cloth in a frame
-        float top = screen.y * 0.10, bottom = screen.y * 0.90;
-        float in_frame = box(lp, vec2(cx, screen.y * 0.5), vec2(pw * 0.5 + 6.0 * s, (bottom - top) * 0.5 + 6.0 * s), 10.0 * s);
-        float in_cloth = box(lp, vec2(cx, screen.y * 0.5), vec2(pw * 0.5, (bottom - top) * 0.5), 7.0 * s);
-        c = mix(c, vec3(0.10, 0.06, 0.035), in_frame);
-        vec2 t = lp / (2.2 * s);
-        float weave = 0.5 + 0.25 * sin(t.x * 3.1415927) * sin(t.y * 3.1415927) + 0.25 * sin((t.x + t.y) * 1.5707963);
-        vec3 cloth = mix(vec3(0.16, 0.12, 0.08), vec3(0.30, 0.24, 0.16), weave) * (0.85 + 0.3 * fbm(lp * 0.05 / s));
-        cloth *= 1.0 - 0.35 * smoothstep(0.0, screen.y * 0.4, abs(p.y - screen.y * 0.45));
-        c = mix(c, cloth, in_cloth);
-    } else {
-        // the control panel: brushed metal
-        float top = screen.y * 0.08, bottom = screen.y * 0.92;
-        vec2 pc = vec2(cx, (top + bottom) * 0.5), ph = vec2(pw * 0.5, (bottom - top) * 0.5);
-        float shadow = box(lp - vec2(3.0, 4.0) * s, pc, ph, 9.0 * s);
-        c *= 1.0 - 0.4 * shadow;
-        float in_panel = box(lp, pc, ph, 9.0 * s);
-        vec3 metal = vec3(0.56, 0.55, 0.52) * (0.86 + 0.14 * fbm(vec2(lp.x * 0.6 / s, lp.y * 0.02 / s)));
-        metal *= 1.05 - 0.25 * (lp.y - top) / (bottom - top);
-        metal = mix(metal, vec3(0.75, 0.74, 0.70), (1.0 - smoothstep(0.0, 2.0 * s, abs(lp.x - (cx - ph.x) - 1.0 * s))) * 0.6);
-        c = mix(c, metal, in_panel);
-        float kr = min(pw * 0.34, 34.0 * s);
-        c = knob(c, lp, vec2(cx, screen.y * 0.22), kr, 0.9, s);   // the channel
-        c = knob(c, lp, vec2(cx, screen.y * 0.43), kr * 0.82, -0.6, s);  // the volume
-        // the power button and its red light
-        vec2 bc = vec2(cx - pw * 0.12, screen.y * 0.565);
-        c = mix(c, vec3(0.08, 0.075, 0.07), box(lp, bc, vec2(pw * 0.2, 9.0 * s), 4.0 * s));
-        c = mix(c, vec3(0.20, 0.19, 0.18), box(lp, bc - vec2(0.0, 1.5) * s, vec2(pw * 0.2 - 2.0 * s, 6.0 * s), 3.0 * s));
-        vec2 lc = vec2(cx + pw * 0.28, screen.y * 0.565);
-        float led = length(lp - lc);
-        c += vec3(1.0, 0.12, 0.08) * (1.0 - smoothstep(3.0 * s, 4.5 * s, led)) + vec3(0.6, 0.05, 0.03) * (1.0 - smoothstep(3.0 * s, 14.0 * s, led)) * 0.5;
-        // the speaker's slots
-        float st = screen.y * 0.64, sb = screen.y * 0.88;
-        float slots = step(st, p.y) * step(p.y, sb) * line(mod(p.y - st, 11.0 * s) - 5.5 * s, 4.0 * s);
-        c = mix(c, vec3(0.06, 0.055, 0.05), slots * box(lp, vec2(cx, (st + sb) * 0.5), vec2(pw * 0.38, (sb - st) * 0.5), 3.0 * s));
-    }
-    return c;
-}
-// the holes of a speaker grille: a staggered grid, d apart, each r across; 1 in a hole
-float holes(vec2 p, float d, float r) {
-    vec2 q = p / d;
-    q.x += 0.5 * mod(floor(q.y), 2.0);
-    return 1.0 - smoothstep(r - 0.6, r + 0.6, length(fract(q) - 0.5) * d);
-}
-// a 2000s CRT television around the picture: silver plastic, the glossy black bezel round a flat-faced tube, a
-// stereo speaker's grille on each side, and on the right the front panel: power button with its green light, the
-// channel and volume buttons, the yellow, white and red A/V inputs a console plugged into
-vec3 television2000(vec2 p) {
-    float s = screen.y / 720.0, bar = (screen.x - screen.x / opts.z) * 0.5;
-    bool left = p.x < screen.x * 0.5;
-    float x = left ? bar - p.x : p.x - (screen.x - bar);  // from the picture's edge outwards
-    float w = bar, yn = p.y / screen.y;
-    vec2 lp = vec2(x, p.y);
-    // silver plastic, lit from above, a fine grain, a highlight where the cabinet's front turns
-    vec3 c = mix(vec3(0.70, 0.71, 0.74), vec3(0.44, 0.45, 0.48), smoothstep(0.0, 1.0, yn));
-    c *= 0.97 + 0.03 * noise(p * 0.9 / s);
-    c += 0.07 * (1.0 - smoothstep(0.0, 10.0 * s, abs(x - (w - 20.0 * s))));
-    c *= 0.72 + 0.28 * smoothstep(0.0, 12.0 * s, w - x);  // the edge curving away
-    // the bezel: glossy black, its inner edge catching the light, a thin bright trim, its shadow on the silver
-    float bez = 15.0 * s;
-    if (x < bez) {
-        c = vec3(0.025) + 0.05 * smoothstep(0.0, 3.0 * s, x) * (1.0 - smoothstep(4.0 * s, 9.0 * s, x)) +
-            0.04 * (1.0 - yn);
-    } else {
-        c *= 1.0 - 0.35 * (1.0 - smoothstep(bez + 1.5 * s, bez + 10.0 * s, x));
-        c = mix(c, vec3(0.88, 0.89, 0.91), 1.0 - smoothstep(0.5 * s, 1.5 * s, abs(x - bez - 1.0 * s)));
-    }
-    float gx0 = bez + 16.0 * s, gx1 = w - 26.0 * s, cx = (gx0 + gx1) * 0.5, hw = (gx1 - gx0) * 0.5;
-    // the speaker: a dark, perforated grille in a recess
-    float top = screen.y * 0.10, bottom = screen.y * (left ? 0.90 : 0.56);
-    vec2 gc = vec2(cx, (top + bottom) * 0.5), gh = vec2(hw, (bottom - top) * 0.5);
-    float recess = box(lp, gc, gh + 3.0 * s, 10.0 * s);
-    c = mix(c, c * 0.62, recess);
-    float grille = box(lp, gc, gh, 8.0 * s);
-    vec3 metal = vec3(0.24, 0.25, 0.27) * (1.05 - 0.25 * (lp.y - top) / (bottom - top));
-    metal = mix(metal, vec3(0.04, 0.04, 0.05), holes(lp - gc, 6.0 * s, 1.7 * s));
-    c = mix(c, metal, grille);
-    if (!left) {
-        // the power button, round, and its green light
-        vec2 pc = vec2(cx - hw * 0.25, screen.y * 0.645);
-        float pr = 11.0 * s, pd = length(lp - pc);
-        c *= 1.0 - 0.4 * (1.0 - smoothstep(pr, pr + 5.0 * s, length(lp - pc - vec2(1.5, 2.5) * s)));
-        vec3 btn = vec3(0.55, 0.56, 0.59) + 0.18 * (1.0 - smoothstep(0.0, pr, length(lp - pc + vec2(3.0, 4.0) * s)));
-        c = mix(c, btn, 1.0 - smoothstep(pr - 0.75, pr + 0.75, pd));
-        c = mix(c, vec3(0.30, 0.31, 0.33), (1.0 - smoothstep(0.5, 1.5, abs(pd - pr * 0.45))) * 0.8);  // the power mark's ring
-        vec2 lc = vec2(cx + hw * 0.55, screen.y * 0.645);
-        float led = length(lp - lc);
-        c = mix(c, vec3(0.15, 1.0, 0.35), 1.0 - smoothstep(2.5 * s, 3.5 * s, led));
-        c += vec3(0.05, 0.45, 0.12) * (1.0 - smoothstep(3.0 * s, 12.0 * s, led)) * 0.6;
-        // channel and volume: four small buttons
-        for (int i = 0; i < 4; i++) {
-            vec2 bc = vec2(cx + (float(i % 2) - 0.5) * hw * 1.0, screen.y * (0.725 + 0.045 * float(i / 2)));
-            vec2 bh = vec2(hw * 0.38, 7.0 * s);
-            c = mix(c, c * 0.6, box(lp - vec2(1.0, 2.0) * s, bc, bh, 4.0 * s) * 0.6);
-            c = mix(c, vec3(0.50, 0.51, 0.54) + 0.06 * (1.0 - (lp.y - bc.y + bh.y) / (2.0 * bh.y)), box(lp, bc, bh, 4.0 * s));
-        }
-        // the A/V inputs: yellow (video), white and red (sound), in a dark strip
-        float jy = screen.y * 0.86;
-        c = mix(c, vec3(0.10, 0.10, 0.11), box(lp, vec2(cx, jy), vec2(hw, 13.0 * s), 6.0 * s));
-        for (int i = 0; i < 3; i++) {
-            vec2 jc = vec2(cx + (float(i) - 1.0) * hw * 0.62, jy);
-            float jd = length(lp - jc), jr = 7.5 * s;
-            vec3 ring = i == 0 ? vec3(0.95, 0.78, 0.10) : i == 1 ? vec3(0.92, 0.92, 0.90) : vec3(0.80, 0.10, 0.10);
-            c = mix(c, ring * (0.85 + 0.25 * (1.0 - smoothstep(0.0, jr, length(lp - jc + vec2(2.0, 2.0) * s)))),
-                    1.0 - smoothstep(jr - 0.75, jr + 0.75, jd));
-            c = mix(c, vec3(0.75, 0.74, 0.70), 1.0 - smoothstep(jr * 0.5 - 0.75, jr * 0.5 + 0.75, jd));  // the metal sleeve
-            c = mix(c, vec3(0.02), 1.0 - smoothstep(jr * 0.26 - 0.75, jr * 0.26 + 0.75, jd));
-        }
-    }
-    return c;
-}
 void main() {
-    vec3 c;
-    if (opts.x == 5.0) {
-        c = television2000(vec2(uv.x, 1.0 - uv.y) * screen.xy);
-    } else if (opts.x == 4.0) {
-        c = television(vec2(uv.x, 1.0 - uv.y) * screen.xy);
-    } else if (opts.x == 1.0) {
-        vec2 t = vec2(uv.x, 0.5 - (uv.y - 0.5) / opts.z);
-        vec2 px = 1.5 / vec2(textureSize(img, int(opts.y)));
-        c = vec3(0.0);
-        for (int y = -1; y <= 1; y++)
-            for (int x = -1; x <= 1; x++) c += textureLod(img, t + px * vec2(x, y), opts.y).rgb * ((x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0));
-        c /= 16.0;
-        if (opts.w > 0.0) {
-            ivec3 i = clamp(ivec3(c * 255.0 + 0.5), ivec3(0), ivec3(255));
-            c = vec3(texelFetch(lut, ivec2(i.r, 0), 0).r, texelFetch(lut, ivec2(i.g, 0), 0).g, texelFetch(lut, ivec2(i.b, 0), 0).b);
-        }
-        c *= 0.42;
-    } else {
-        // pixels from the top left; the web hangs from the screen's top corner on each side
-        vec2 p = vec2(uv.x, 1.0 - uv.y) * screen.xy;
-        bool left = p.x < screen.x * 0.5;
-        vec2 d = left ? p : vec2(screen.x - p.x, p.y);
-        float r = length(d) + 1e-3, a = atan(d.y, d.x);
-        const float spokes = 9.0, k = 1.5707963 / spokes;
-        float sa = a / k, fa = fract(sa);
-        float spoke = r * sin(abs(fa - (fa > 0.5 ? 1.0 : 0.0)) * k);
-        // rings further apart going out, sagging between the spokes
-        float u = log(r / 26.0) / log(1.32), ring = 26.0 * pow(1.32, floor(u + 0.5));
-        float sag = 1.0 - 0.09 * sin(3.1415927 * fa);
-        float dr = r - ring * sag;
-        if (opts.x == 3.0) {
-            // the suit: red where the web is, a seam, blue beyond it, the webbing dark and raised (a lighter rim on
-            // the side towards the corner), all a little darker towards the picture
-            float bound = screen.y * (0.56 + 0.05 * sin(a * 2.6 + 0.4));
-            float red = 1.0 - smoothstep(bound - 1.5, bound + 1.5, r);
-            float thick = max(line(spoke, 2.2) * smoothstep(18.0, 50.0, r), line(dr, 2.0) * step(0.0, u));
-            float rim = max(line(spoke - 1.6, 1.2) * smoothstep(18.0, 50.0, r), line(dr + 1.7, 1.1) * step(0.0, u));
-            vec3 suit = mix(vec3(0.07, 0.12, 0.40), vec3(0.58, 0.05, 0.07), red);
-            suit *= 1.0 - 0.28 * smoothstep(0.0, screen.y * 1.2, r) - 0.12 * (1.0 - uv.y) * (1.0 - red);
-            suit = mix(suit, vec3(0.80, 0.22, 0.20), rim * red * 0.45);
-            suit = mix(suit, vec3(0.035, 0.015, 0.02), thick * red);
-            suit = mix(suit, vec3(0.02, 0.02, 0.03), line(r - bound, 3.0));  // the seam
-            float bar = (screen.x - screen.x / opts.z) * 0.5;  // a side's width: the picture is screen.x / opts.z across
-            suit *= mix(0.6, 1.0, smoothstep(0.0, 26.0, bar - d.x));
-            c = suit;
-        } else {
-            float web = max(line(spoke, 1.3) * smoothstep(20.0, 60.0, r), line(dr, 1.1) * step(0.0, u));
-            vec3 bg = mix(vec3(0.10, 0.015, 0.02), vec3(0.015, 0.03, 0.10), uv.y);
-            bg *= 1.0 - 0.55 * smoothstep(0.0, screen.y * 1.1, r);
-            c = mix(bg, vec3(0.62, 0.66, 0.74), web * 0.38 * (1.0 - smoothstep(screen.y * 0.4, screen.y * 1.3, r)));
-        }
+    vec2 t = vec2(uv.x, 0.5 - (uv.y - 0.5) / opts.z);
+    vec2 px = 1.5 / vec2(textureSize(img, int(opts.y)));
+    vec3 c = vec3(0.0);
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) c += textureLod(img, t + px * vec2(x, y), opts.y).rgb * ((x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0));
+    c /= 16.0;
+    if (opts.w > 0.0) {
+        ivec3 i = clamp(ivec3(c * 255.0 + 0.5), ivec3(0), ivec3(255));
+        c = vec3(texelFetch(lut, ivec2(i.r, 0), 0).r, texelFetch(lut, ivec2(i.g, 0), 0).g, texelFetch(lut, ivec2(i.b, 0), 0).b);
     }
-    o = vec4(c, 1.0);
+    o = vec4(c * 0.42, 1.0);
 }
 )";
 // a depth buffer read as A8R8G8B8, as the console reads its D24S8 words: A Z[23:16], R Z[15:8], G Z[7:0], B the
-// stencil (left 0: no effect here reads it). The city's depth effects look the depth up through a dependent read.
+// stencil (left 0: no effect here reads it).
 const char* kDepthColourFragment = R"(#version 430 core
 layout(binding = 0) uniform sampler2D depth;
 layout(location = 0) out vec4 o;
@@ -1225,7 +842,6 @@ private:
     // textures
     void BindTexture(const State& s, int stage, DrawTextures& st);
     void BindGuestTexture(const State& s, int stage, const TextureDesc& d, const FormatInfo& fi, DrawTextures& st);
-    void LookAtMovieFrame(const TextureDesc& d);
     void CreateTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi);
     void UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint32_t* colours);
     GLuint Sampler(const State& s, int i, const DrawTextures& st);
@@ -1233,9 +849,6 @@ private:
     GLuint Program(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk);
     void ApplyState(const State& s, const Assembled& a);
     void UploadConstants(const State& s, const DrawShaders& sh, const DrawTextures& st, uint32_t gw, uint32_t gh);
-    // the 16:9 picture's squeeze of the draw (squeeze_, squeeze_all_; ext.zw in the shaders)
-    void Squeeze(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices, const DrawTextures& st,
-                 uint64_t vkey);
     void DrawGeometry(const Assembled& a);
     void FullScreen(GLuint program);
     void Blit(GLuint tex, float gamma, bool alpha, bool flip);
@@ -1303,13 +916,8 @@ private:
     bool Upscaled(uint32_t gw, uint32_t gh) const { return gw * 2 >= guest_w_ && gh * 2 >= guest_h_; }
     uint32_t HostW(uint32_t gw, uint32_t gh) const { return Upscaled(gw, gh) ? ScaledSize(gw, sx_) : gw; }
     uint32_t HostH(uint32_t gw, uint32_t gh) const { return Upscaled(gw, gh) ? ScaledSize(gh, sy_) : gh; }
-    float squeeze_ = 0, squeeze_all_ = 0;
-    // the 16:9 picture's small draws found in perspective (not flat), by the program, layout, buffers and range drawn,
-    // with the frame they last were: a 3D draw (sparks, debris, a sign) stays one, and is not transformed on the CPU
-    // again for a while
-    std::unordered_map<uint64_t, uint64_t> not_flat_;
     GLint max_texture_ = 0;  // GL_MAX_TEXTURE_SIZE
-    uint32_t max_aniso_ = 1;  // what the driver takes, 1 without anisotropic filtering  // the draw's: what is drawn flat narrowed this much, all of it or not at the edges
+    uint32_t max_aniso_ = 1;  // what the driver takes, 1 without anisotropic filtering
     GLuint scratch_tex_ = 0, scratch_fbo_ = 0;
     uint32_t scratch_w_ = 0, scratch_h_ = 0;
     // the present: programs, and the frame with mipmaps for blurred sides
@@ -1320,29 +928,14 @@ private:
     bool gpu_q_live_[kGpuQueries] = {};
     int gpu_q_at_ = -1;
     void GpuTimer();
-    GLuint present_crt_prog_ = 0;
-    GLint present_opts_ = -1, present_step_ = -1, sides_opts_ = -1, sides_screen_ = -1;
-    GLint crt_opts_ = -1, crt_step_ = -1, crt_crt_ = -1;
+    GLint present_opts_ = -1, present_step_ = -1, sides_opts_ = -1;
     uint32_t sides_w_ = 0, sides_h_ = 0;
-    GLuint web_tex_ = 0, web_fbo_ = 0;  // the web sides, drawn once for the screen's size
-    uint32_t web_w_ = 0, web_h_ = 0;
-    float web_mode_ = 0;  // 2 the web, 3 in the suit's colours
     bool raw_probe_ = false;  // GLPROBE_RAW's draw
     uint32_t guest_w_ = 640, guest_h_ = 480;
     std::unordered_map<uint64_t, Target> targets_;
     std::unordered_map<uint32_t, uint64_t> target_used_;
     std::map<std::pair<GLuint, GLuint>, GLuint> fbos_;
     std::unordered_map<uint64_t, Tex> textures_;
-    // The game's movies in its 16:9 picture. The cutscenes are letterboxed for the cinema, black bands across the top
-    // and bottom of their 4:3 frame: they fill the screen's width, enlarged by 4/3 with their bands cut to fit. Those
-    // with a picture up to their top or bottom (the logos, the attract demo) stay 4:3 in the middle. Each movie frame
-    // texture is looked at as it changes; a movie whose texture isn't drawn for 2 seconds is judged afresh.
-    struct MovieFit {
-        uint64_t last = 0;     // the frame it was last drawn
-        bool picture = false;  // a frame with something in its middle seen
-        bool tall = false;     // a frame with something in the bands the width would cut: it stays 4:3
-    };
-    std::unordered_map<uint32_t, MovieFit> movies_;
     std::unordered_map<uint64_t, GLuint> samplers_;
     // shaders by their source's hash, programs by both hashes, and the draw keys that led to them
     std::unordered_map<uint64_t, GLuint> vshaders_, fshaders_;
@@ -1452,43 +1045,16 @@ bool GlBackend::Init(uint32_t width, uint32_t height) {
     if (!blit_) return false;
     blit_opts_ = glGetUniformLocation(blit_, "opts");
     present_ = Link(fsv, Compile(GL_FRAGMENT_SHADER, kPresentFragment));
-    present_crt_prog_ = Link(fsv, Compile(GL_FRAGMENT_SHADER, kPresentCrtFragment));
     sides_ = Link(fsv, Compile(GL_FRAGMENT_SHADER, kSidesFragment));
     if (!present_) return false;
     present_opts_ = glGetUniformLocation(present_, "opts");
     present_step_ = glGetUniformLocation(present_, "step");
-    if (present_crt_prog_) {
-        crt_opts_ = glGetUniformLocation(present_crt_prog_, "opts");
-        crt_step_ = glGetUniformLocation(present_crt_prog_, "step");
-        crt_crt_ = glGetUniformLocation(present_crt_prog_, "crt");
-    }
-    if (sides_) {
-        sides_opts_ = glGetUniformLocation(sides_, "opts");
-        sides_screen_ = glGetUniformLocation(sides_, "screen");
-    }
+    if (sides_) sides_opts_ = glGetUniformLocation(sides_, "opts");
     ApplyPicture();
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    // the list is the GLSL, the same whatever the driver: named by the shader generator's version only (it changes
-    // only when the GLSL does, kShaderGenerator), so a new port version, or a port built with another Mesa, keeps it,
-    // a list of an earlier generator updated (glsl::ListEdits). Lists before 0.3.1 were named by the driver too
-    // ("sm2nx glsl list 1 <renderer>, <version>, shaders N", 0.2.0's "..., port 0.2.0", generator 2): kept whatever
-    // their driver
-    shader_list_.Open(
-        host_->CachePath(), "sm2nx glsl list 2, shaders " + std::to_string(kShaderGenerator), kShaderGenerator,
-        [](const std::string& line) {
-            auto ends = [&](const char* tail) {
-                size_t n = std::strlen(tail);
-                return line.size() >= n && line.compare(line.size() - n, n, tail) == 0;
-            };
-            if (ends(", port 0.2.0")) return line.rfind("sm2nx glsl list 1 ", 0) == 0 ? 2 : 0;
-            if (line.rfind("sm2nx glsl list 1 ", 0) != 0 && line.rfind("sm2nx glsl list 2, ", 0) != 0) return 0;
-            size_t at = line.rfind(", shaders ");
-            if (at == std::string::npos) return 0;
-            int g = std::atoi(line.c_str() + at + 10);
-            return g >= 2 && g <= kShaderGenerator ? g : 0;
-        },
-        [](int since) { return glsl::ListEdits(since); });
+    // the list is the GLSL, the same whatever the driver: named by the shader generator's version only
+    shader_list_.Open(host_->CachePath(), "frwl glsl list, shaders " + std::to_string(kShaderGenerator));
     // the first call from whichever thread draws takes the context
     glFinish();
     host_->Release();
@@ -1802,49 +1368,14 @@ void GlBackend::BindGuestTexture(const State& s, int stage, const TextureDesc& d
             tx.sig = sig;
             tx.full = full;
             UploadTexture(tx, d, fi, palette.va ? palette.colours : nullptr);
-            if (pic_.wide && (d.format == 0x24 || d.format == 0x25) && d.linear) LookAtMovieFrame(d);
         }
     }
     st.tex[stage] = tx.tex;
     st.kind[stage] = tx.kind;
     st.levels[stage] = tx.levels;
     if (fi.depth) info.shadow = ShadowDepthKind(d.format);
-    if (d.format == 0x24 || d.format == 0x25) {  // YUY2, UYVY: the game's movie frames
-        st.movie = true;
-        if (pic_.sharp_movies && info.kind == kTex2D) info.flags |= glsl::kTexSharp;
-        if (pic_.wide) {
-            MovieFit& m = movies_[d.data];
-            m.last = frame_;
-            st.movie_fill = m.picture && !m.tall;
-        }
-    }
-}
-
-// A movie frame of the 16:9 picture: its middle, and the bands across its top and bottom eighth that filling the
-// screen's width cuts off. Bright enough is picture (luma above 40 of 16..235), else the letterbox's black.
-void GlBackend::LookAtMovieFrame(const TextureDesc& d) {
-    MovieFit& m = movies_[d.data];
-    if (frame_ > m.last + 60) m = MovieFit{};  // not drawn for 2 seconds: another movie
-    m.last = frame_;
-    if (m.tall || d.width < 16 || d.height < 64) return;
-    const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(d.data));
-    const uint32_t pitch = d.pitch ? d.pitch : d.width * 2, luma = d.format == 0x24 ? 0 : 1, h = d.height;
-    auto bright = [&](uint32_t row) {
-        const uint8_t* r = p + size_t(row) * pitch + luma;
-        for (uint32_t x = 0; x < d.width; x += 4)
-            if (r[x * 2] > 40) return true;
-        return false;
-    };
-    bool middle = false, bands = false;
-    for (uint32_t y = h * 3 / 8; y < h * 5 / 8 && !middle; y += 4) middle = bright(y);
-    for (uint32_t y = 2; y < h / 8 && !bands; y += 3) bands = bright(y) || bright(h - 1 - y);
-    if (bands) {
-        m.tall = true;
-        LOGI("gl: movie %08X %ux%u has a picture to its edges: 4:3 in the 16:9 picture", d.data, d.width, d.height);
-    } else if (middle && !m.picture) {
-        m.picture = true;
-        LOGI("gl: movie %08X %ux%u is letterboxed: it fills the 16:9 picture's width", d.data, d.width, d.height);
-    }
+    // YUY2, UYVY: the game's movie frames
+    if ((d.format == 0x24 || d.format == 0x25) && pic_.sharp_movies && info.kind == kTex2D) info.flags |= glsl::kTexSharp;
 }
 
 void GlBackend::BindTexture(const State& s, int stage, DrawTextures& st) {
@@ -2124,98 +1655,6 @@ void GlBackend::ApplyState(const State& s, const Assembled& a) {
     if (Changed(c.poly, GLenum(fill == 0x1B01 ? GL_LINE : fill == 0x1B00 ? GL_POINT : GL_FILL))) glPolygonMode(GL_FRONT_AND_BACK, c.poly);
 }
 
-// The game's 16:9 picture: what it draws flat on a frame sized target (the HUD, menus, text) is kept 4:3 in the middle.
-// A small draw's box decides (reference::ScreenBox): one from the top to the bottom, or across the whole width and
-// reaching the top or the bottom, stays across the screen (full screen passes, also drawn in halves, as the shadows'
-// darkening; fades, bars along the top or bottom) unless it shows a picture (menus' layers, the title's logo), others
-// are narrowed. In the close view (Picture::hud) the narrowed ones are also that much bigger, pictures from the top to
-// the bottom too (a menu's art is drawn with its logo: they keep their places).
-// A bigger draw is left to the vertex shader: every flat vertex narrowed but those on the left and right edges. Movie
-// frames are narrowed whole, to stay 4:3, but for the letterboxed ones (MovieFit), enlarged to the screen's width.
-void GlBackend::Squeeze(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices, const DrawTextures& st,
-                        uint64_t vkey) {
-    squeeze_ = squeeze_all_ = 0;
-    if (!pic_.wide || !bound_rt_ || bound_rt_->gw != guest_w_ || bound_rt_->gh != guest_h_) return;
-    // the close view's HUD bigger (taller too: VsEpilogue scales the height by squeeze_ over 3/4), but movies
-    squeeze_ = st.movie ? kWideSqueeze : kWideSqueeze * pic_.hud;
-    if (st.movie) {
-        if (st.movie_fill) {
-            // across the whole width, and 4/3 as tall about the middle: the frame enlarged, its bands off the screen
-            squeeze_ = 0;
-            const GLint w = GLint(bound_rt_->w), h = GLint(bound_rt_->h), vh = h * 4 / 3;
-            const GLint vp[4] = {0, -(vh - h) / 2, w, vh};
-            if (std::memcmp(cache_.vp, vp, sizeof vp)) {
-                glViewport(vp[0], vp[1], vp[2], vp[3]);
-                std::memcpy(cache_.vp, vp, sizeof vp);
-            }
-        }
-        return;
-    }
-    constexpr uint32_t kSmallDraw = 24;
-    float box[4];
-    bool flat = false;
-    static const long trace0 = std::getenv("GLSQUEEZE") ? std::atol(std::getenv("GLSQUEEZE")) : -1;
-    float uv[4] = {}, zr[2] = {};
-    auto t0 = Clock::now();
-    bool boxed = false;
-    const Assembled& a = asm_;
-    constexpr uint64_t kNotFlatFrames = 30;  // then checked again
-    if (a.vertex_count <= kSmallDraw && count <= kSmallDraw * 3) {
-        // the game's own buffers (the guest's vertex buffers and indices), not the copies made of them for the draw
-        const uint64_t id[5] = {vkey, uint64_t(prim) << 32 | start, uint64_t(count) << 32 | a.vertex_count,
-                                uint64_t(s.base_vertex) << 32 | s.index_data, uint64_t(uintptr_t(indices))};
-        uint64_t key = Hash(s.streams.data(), sizeof(s.streams), Hash(id, sizeof id));
-        // and the first vertex's bytes: draws from the game's shared scratch buffer (its DrawPrimitiveUP) differ there
-        if (a.buffer_count && a.buffers[0].src) key = Hash(a.buffers[0].src, std::min<size_t>(a.buffers[0].bytes, 64), key);
-        auto known = not_flat_.find(key);
-        if (known != not_flat_.end() && frame_ - known->second < kNotFlatFrames) {
-            boxed = true;
-            flat = false;
-            perf_.box_hits++;
-        } else {
-            boxed = reference::ScreenBox(s, prim, start, count, indices, kSmallDraw, box, flat, uv, zr);
-            if (boxed && !flat) {
-                if (not_flat_.size() > 16384) not_flat_.clear();
-                not_flat_[key] = frame_;
-            } else if (known != not_flat_.end()) {
-                not_flat_.erase(known);
-            }
-        }
-    }
-    perf_.squeeze += Ms(t0);
-    perf_.boxes += boxed;
-    if (!boxed) {
-        if (long(frame_) == trace0)
-            LOGI("gl: squeeze draw %llu: %u vertices, left to the shader; viewport %u %u %u %u", (unsigned long long)frame_draws_, count,
-                 s.viewport.x, s.viewport.y, s.viewport.w, s.viewport.h);
-        return;
-    }
-    if (!flat) {
-        if (long(frame_) == trace0)
-            LOGI("gl: squeeze draw %llu: not flat; viewport %u %u %u %u", (unsigned long long)frame_draws_, s.viewport.x, s.viewport.y,
-                 s.viewport.w, s.viewport.h);
-        squeeze_ = 0;
-        return;
-    }
-    const float w = float(guest_w_), h = float(guest_h_);
-    bool across = box[0] <= 1.0f && box[2] >= w - 1.0f, top = box[1] <= 1.0f, bottom = box[3] >= h - 1.0f;
-    // but a picture over the whole screen (a menu's layers, the title's logo) is the game's art: kept 4:3 too
-    TextureDesc d;
-    bool art = !st.rt[0] && s.textures[0] && Describe(s.textures[0], d) && d.width >= 32 && d.height >= 32;
-    if (((across && (top || bottom)) || (top && bottom)) && !art) squeeze_ = 0;
-    else squeeze_all_ = 1;
-    // GLSQUEEZE=frame: that frame's small flat draws and what was made of them
-    static const long trace = std::getenv("GLSQUEEZE") ? std::atol(std::getenv("GLSQUEEZE")) : -1;
-    if (long(frame_) == trace) {
-        bool tex = s.textures[0] && Describe(s.textures[0], d);
-        LOGI("gl: squeeze draw %llu box %.1f %.1f %.1f %.1f: %s; t0 %08X %ux%u format %X%s uv %.3f %.3f %.3f %.3f address %u %u, "
-             "blend %u %X %X, z %.4f..%.4f zenable %u zwrite %u vs %08X", (unsigned long long)frame_draws_, box[0], box[1], box[2], box[3], squeeze_ ? "4:3" : "across",
-             tex ? d.data : 0, tex ? d.width : 0, tex ? d.height : 0, tex ? d.format : 0, st.rt[0] ? " (target)" : "", uv[0], uv[1],
-             uv[2], uv[3], s.tss[0][kTssAddressU], s.tss[0][kTssAddressV], SimpleState(s, kMBlendEnable), SimpleState(s, kMSrcBlend),
-             SimpleState(s, kMDestBlend), zr[0], zr[1], s.rs[kRsZEnable], SimpleState(s, kMZWriteEnable), s.vs_handle);
-    }
-}
-
 void GlBackend::UploadConstants(const State& s, const DrawShaders& sh, const DrawTextures& st, uint32_t gw, uint32_t gh) {
     DrawConstants c{};
     FillSurfaceConstants(s, gw, gh, c);
@@ -2245,16 +1684,10 @@ void GlBackend::UploadConstants(const State& s, const DrawShaders& sh, const Dra
             c.spread[i][2] = n;
         }
     }
-    // host pixels per console pixel on the bound target, for the render target shift (glsl.cpp's TexUv); in the
-    // game's 16:9 picture what it draws flat on a frame sized target is kept 4:3 in the middle, movie frames to the
-    // edges too (VsEpilogue)
+    // host pixels per console pixel on the bound target, for the render target shift (glsl.cpp's TexUv)
     const Target& bt = bound_rt_ ? *bound_rt_ : *bound_ds_;
     c.ext[0] = float(bt.w) / float(bt.gw);
     c.ext[1] = float(bt.h) / float(bt.gh);
-    if (squeeze_ > 0) {
-        c.ext[2] = squeeze_;
-        c.ext[3] = st.movie ? 1.0f : squeeze_all_;
-    }
     if (sh.fixed_transform) {
         FillTransformConstants(s, gw, gh, c);
         FillLightConstants(s, sh.fk, c);
@@ -2394,7 +1827,6 @@ void GlBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     static const long raw_verts = raw_e && raw_e[0] == 'v' ? std::atol(raw_e + 1) : -1;
     raw_probe_ = raw_e && (long(frame_draws_) == raw_draw || long(a.vertex_count) == raw_verts) && std::getenv("GLPROBE") &&
                  long(frame_) == std::atol(std::getenv("GLPROBE"));
-    Squeeze(s, prim, start, count, indices, st, sh.vkey);
     auto tq4 = Clock::now();
     UploadConstants(s, sh, st, gw, gh);
     auto tq5 = Clock::now();
@@ -2807,9 +2239,6 @@ void GlBackend::LogPerf() {
          "constants %.1f, texture bindings %.1f (guest textures %.1f, %.1f copies of the target drawn into %.1f, %.1f depth "
          "views)", p.d_setup / n, p.d_tex / n, p.d_prog / n, p.d_state / n, p.d_consts / n, p.d_bind / n, p.t_guest / n,
          double(p.feedbacks) / n, p.t_feedback / n, double(p.zcolours) / n);
-    if (p.boxes)
-        LOGI("perf: 16:9 picture: %.2f ms a frame for %.0f small draws' boxes (%.0f known in perspective)", p.squeeze / n,
-             double(p.boxes) / n, double(p.box_hits) / n);
     if (p.gpu_frames)
         LOGI("perf: the GPU %.1f ms a frame (from swap to swap, its waits for the CPU's commands counted)", p.gpu / double(p.gpu_frames));
     LOGI("perf: %.1f fps, %.1f ms/frame: draws %.1f (assemble %.1f, textures %.1f, shaders %.1f, submit %.1f), clear %.1f, "
@@ -2988,9 +2417,9 @@ void GlBackend::GpuTimer() {
     gpu_q_at_ = next;
 }
 
-// 4:3 at the screen's height (its sides black, the picture blurred or a web), or the game's 16:9 picture across it
+// 4:3 at the screen's height, its sides black or the picture blurred
 void GlBackend::PresentFrame(Target& t, uint32_t sw, uint32_t sh) {
-    float aspect = pic_.wide ? 16.0f / 9.0f : 4.0f / 3.0f;
+    constexpr float aspect = 4.0f / 3.0f;
     float vw = std::min(float(sw), sh * aspect), vh = vw / aspect;
     cache_.Forget();
     glActiveTexture(GL_TEXTURE1);
@@ -2998,73 +2427,37 @@ void GlBackend::PresentFrame(Target& t, uint32_t sw, uint32_t sh) {
     glBindSampler(1, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindSampler(0, 0);
-    if (vw < float(sw) && pic_.sides != Picture::Sides::Black && sides_) {
-        bool blur = pic_.sides == Picture::Sides::Blur;
-        float mode = blur                                   ? 1.0f
-                     : pic_.sides == Picture::Sides::Suit   ? 3.0f
-                     : pic_.sides == Picture::Sides::Tv     ? 4.0f
-                     : pic_.sides == Picture::Sides::Tv2000 ? 5.0f
-                                                            : 2.0f;
-        float lod = 0;
-        if (blur) {
-            // the frame with its mipmaps, for a small level of it
-            uint32_t levels = 1;
-            while ((std::max(t.w, t.h) >> levels) > 0) levels++;
-            if (!sides_tex_ || sides_w_ != t.w || sides_h_ != t.h) {
-                if (sides_tex_) glDeleteTextures(1, &sides_tex_);
-                glGenTextures(1, &sides_tex_);
-                glBindTexture(GL_TEXTURE_2D, sides_tex_);
-                glTexStorage2D(GL_TEXTURE_2D, GLsizei(levels), GL_RGBA8, GLsizei(t.w), GLsizei(t.h));
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                sides_w_ = t.w;
-                sides_h_ = t.h;
-            }
-            glCopyImageSubData(t.tex, GL_TEXTURE_2D, 0, 0, 0, 0, sides_tex_, GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(t.w), GLsizei(t.h), 1);
+    if (vw < float(sw) && pic_.sides == Picture::Sides::Blur && sides_) {
+        // the frame with its mipmaps, for a small level of it
+        uint32_t levels = 1;
+        while ((std::max(t.w, t.h) >> levels) > 0) levels++;
+        if (!sides_tex_ || sides_w_ != t.w || sides_h_ != t.h) {
+            if (sides_tex_) glDeleteTextures(1, &sides_tex_);
+            glGenTextures(1, &sides_tex_);
             glBindTexture(GL_TEXTURE_2D, sides_tex_);
-            glGenerateMipmap(GL_TEXTURE_2D);
-            lod = std::max(0.0f, std::log2(float(t.h) / 22.0f));
+            glTexStorage2D(GL_TEXTURE_2D, GLsizei(levels), GL_RGBA8, GLsizei(t.w), GLsizei(t.h));
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            sides_w_ = t.w;
+            sides_h_ = t.h;
         }
-        // only the bars beside the picture are drawn; the web, the same every frame, is drawn once and copied
-        GLint bar = GLint((float(sw) - vw) / 2) + 1;
-        auto sides = [&]() {
-            glViewport(0, 0, GLsizei(sw), GLsizei(sh));
-            glUseProgram(sides_);
-            glUniform4f(sides_opts_, mode, lod, (float(sw) / float(sh)) / aspect, gamma_ ? 1.0f : 0.0f);
-            glUniform4f(sides_screen_, float(sw), float(sh), 0.0f, 0.0f);
-            glEnable(GL_SCISSOR_TEST);
-            glScissor(0, 0, bar, GLsizei(sh));
-            FullScreen(sides_);
-            glScissor(GLint(sw) - bar, 0, bar, GLsizei(sh));
-            FullScreen(sides_);
-            glDisable(GL_SCISSOR_TEST);
-        };
-        if (blur) {
-            sides();
-        } else {
-            if (!web_tex_ || web_w_ != sw || web_h_ != sh || web_mode_ != mode) {
-                if (!web_tex_) glGenTextures(1, &web_tex_);
-                if (!web_fbo_) glGenFramebuffers(1, &web_fbo_);
-                glBindTexture(GL_TEXTURE_2D, web_tex_);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(sw), GLsizei(sh), 0, GL_BGRA, GL_UNSIGNED_BYTE, nullptr);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-                glBindFramebuffer(GL_FRAMEBUFFER, web_fbo_);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, web_tex_, 0);
-                sides();
-                web_w_ = sw;
-                web_h_ = sh;
-                web_mode_ = mode;
-            }
-            // to the host's screen (the Switch's is 0, the PC test build's a framebuffer of its own)
-            const GLuint screen = host_->ScreenFramebuffer();
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, web_fbo_);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, screen);
-            glBlitFramebuffer(0, 0, bar, GLint(sh), 0, 0, bar, GLint(sh), GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            glBlitFramebuffer(GLint(sw) - bar, 0, GLint(sw), GLint(sh), GLint(sw) - bar, 0, GLint(sw), GLint(sh), GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            glBindFramebuffer(GL_FRAMEBUFFER, screen);
-        }
+        glCopyImageSubData(t.tex, GL_TEXTURE_2D, 0, 0, 0, 0, sides_tex_, GL_TEXTURE_2D, 0, 0, 0, 0, GLsizei(t.w), GLsizei(t.h), 1);
+        glBindTexture(GL_TEXTURE_2D, sides_tex_);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        const float lod = std::max(0.0f, std::log2(float(t.h) / 22.0f));
+        // only the bars beside the picture are drawn
+        const GLint bar = GLint((float(sw) - vw) / 2) + 1;
+        glViewport(0, 0, GLsizei(sw), GLsizei(sh));
+        glUseProgram(sides_);
+        glUniform4f(sides_opts_, 0.0f, lod, (float(sw) / float(sh)) / aspect, gamma_ ? 1.0f : 0.0f);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, bar, GLsizei(sh));
+        FullScreen(sides_);
+        glScissor(GLint(sw) - bar, 0, bar, GLsizei(sh));
+        FullScreen(sides_);
+        glDisable(GL_SCISSOR_TEST);
     }
     // the filter: a box when the frame is drawn smaller, Catmull-Rom when bigger and sharp, else bilinear
     float ratio = float(t.h) / vh;
@@ -3076,19 +2469,6 @@ void GlBackend::PresentFrame(Target& t, uint32_t sw, uint32_t sh) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glViewport(GLint((float(sw) - vw) / 2), GLint((float(sh) - vh) / 2), GLsizei(vw), GLsizei(vh));
-    // the TV sides: the picture as on its tube, the scanlines every 3 screen pixels at 720 rows (about one per two of
-    // the game's lines), 4 at 1080. With the CRT filter or the tube, the CRT program; else the plain one
-    bool tube = vw < float(sw) && (pic_.sides == Picture::Sides::Tv || pic_.sides == Picture::Sides::Tv2000) && sides_;
-    float tube_kind = pic_.sides == Picture::Sides::Tv2000 ? 2.0f : 1.0f;
-    uint32_t crt = std::min<uint32_t>(pic_.crt, 2), photo = pic_.filter;
-    if ((tube || crt || photo) && present_crt_prog_) {
-        glUseProgram(present_crt_prog_);
-        glUniform4f(crt_opts_, gamma_ ? 1.0f : 0.0f, filter, taps, tube ? tube_kind : 0.0f);
-        glUniform4f(crt_step_, 1.0f / vw, 1.0f / vh, std::max(2.0f, std::floor(vh / 240.0f)), 0.0f);
-        glUniform4f(crt_crt_, float(crt), float(photo), 0.0f, 0.0f);
-        FullScreen(present_crt_prog_);
-        return;
-    }
     glUseProgram(present_);
     glUniform4f(present_opts_, gamma_ ? 1.0f : 0.0f, filter, taps, 0.0f);
     glUniform4f(present_step_, 1.0f / vw, 1.0f / vh, 0.0f, 0.0f);
@@ -3098,13 +2478,10 @@ void GlBackend::PresentFrame(Target& t, uint32_t sw, uint32_t sh) {
 // the host's picture: a new render scale makes every target again at it, its contents drawn over
 void GlBackend::ApplyPicture() {
     pic_ = host_->GetPicture();
-    if (uint8_t f = g_photo_filter.load(std::memory_order_relaxed)) pic_.filter = f;
     uint32_t height = pic_.height ? pic_.height : guest_h_;
     if (!max_texture_) glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_);  // once: this runs every frame
     height = std::clamp<uint32_t>(height, guest_h_, uint32_t(std::max<GLint>(max_texture_, 4096)) * guest_h_ / 4096);
     float sy = float(height) / float(guest_h_), sx = sy;
-    // the 16:9 picture drawn bigger: as many pixels across as a 16:9 screen of that height
-    if (pic_.wide && height != guest_h_) sx = std::round(float(height) * 16.0f / 9.0f) / float(guest_w_);
     if (sx == sx_ && sy == sy_) return;
     sx_ = sx;
     sy_ = sy;

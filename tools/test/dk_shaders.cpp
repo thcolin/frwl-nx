@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
             continue;
         }
         std::string all = Read(argv[i]);
-        if (all.rfind("sm2nx glsl list", 0) == 0) {
+        if (all.rfind("frwl glsl list", 0) == 0) {
             size_t at = all.find('\n') + 1;
             int n = 0;
             for (;;) {

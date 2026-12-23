@@ -2,10 +2,10 @@
 #   xbe_recomp    the x86 to C++ recompiler (sdk/tools/recomp): writes generated/game from your default.xbe
 #   xbe_extract   copies default.xbe out of a disc image (.iso .xiso .cci .cso, whole or split)
 #   xbe_symbols   the XDK signature scanner that wrote config/game.toml (only for porting work)
-# build.sh at the top of the repository configures and builds this; by hand:
+# In the Docker image:
 #   cmake -S tools/xbe -B build-tools -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-tools
 cmake_minimum_required(VERSION 3.20)
-project(spiderman2_nx_tools CXX C)
+project(frwl_nx_tools CXX C)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

@@ -62,7 +62,7 @@ public:
             if (shown_++ < 20 || shown_ % 50 == 0)
                 LOGI("renderer: frame %llu drawn in %lld ms, %llu draws so far", frames_, (long long)took, draws_);
         } else {
-            // the game's own pace while nothing is drawn (30 frames a second for this game), the CPU left to its threads
+            // the game's own pace while nothing is drawn, the CPU left to its threads
             auto due = last_present_ + std::chrono::microseconds(16667 * std::max<uint32_t>(blanks_, 1));
             if (now < due) std::this_thread::sleep_until(due);
         }
@@ -104,23 +104,15 @@ public:
     void SetSwapInterval(uint32_t blanks) override { sw::GlSwapInterval(blanks); }
     // beside the .nro (the working folder): the programs built, built again ahead at the next start
     std::string CachePath() override { return "cache/shaders.cache"; }
-    // the debug menu's Resolution, Screen and Upscaling
+    // the debug menu's Resolution, Screen, Upscaling and Texture filtering
     glr::Picture GetPicture() override {
         glr::Picture p;
         p.height = sw::g_resolution.load(std::memory_order_relaxed);
         // the handheld screen has 720 rows: 1080p there would only be drawn to be shrunk, for half the frame rate
         if (p.height > 720 && appletGetOperationMode() != AppletOperationMode_Console) p.height = 720;
-        int screen = sw::g_screen.load(std::memory_order_relaxed);
-        p.wide = screen == int(sw::Screen::Wide) || screen == int(sw::Screen::WideClose);
-        if (screen == int(sw::Screen::WideClose)) p.hud = app::kCloseHud;
-        p.sides = screen == int(sw::Screen::Blur) ? glr::Picture::Sides::Blur
-                  : screen == int(sw::Screen::Web) ? glr::Picture::Sides::Web
-                  : screen == int(sw::Screen::Suit) ? glr::Picture::Sides::Suit
-                  : screen == int(sw::Screen::Tv)   ? glr::Picture::Sides::Tv
-                  : screen == int(sw::Screen::Tv2000) ? glr::Picture::Sides::Tv2000
-                                                    : glr::Picture::Sides::Black;
+        p.sides = sw::g_screen.load(std::memory_order_relaxed) == int(sw::Screen::Blur) ? glr::Picture::Sides::Blur
+                                                                                        : glr::Picture::Sides::Black;
         p.sharp_movies = sw::g_sharp.load(std::memory_order_relaxed);
-        p.crt = uint8_t(sw::g_crt.load(std::memory_order_relaxed));
         p.anisotropy = sw::g_anisotropy.load(std::memory_order_relaxed);
         return p;
     }
