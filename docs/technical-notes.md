@@ -210,7 +210,7 @@ the pace of the movie behind it.
 ## The Linux harness
 
 The recompiled game, the runtime and the renderers on Linux, without a window or a controller (`sdk/harness/`). It was run
-in Docker on an ARM64 computer; on x86-64, not tried, leave `ARCH` out. After the README's steps 1 and 2:
+in Docker on ARM64 and on x86-64, where `ARCH` is left out. After the README's steps 1 and 2:
 
 ```sh
 docker build -t frwl-nx-harness --target harness -f tools/docker/Dockerfile .
@@ -226,12 +226,17 @@ mkdir -p out/run
 harness env -C out/run GL=1 RT=1 GLCAP=150 timeout -s KILL 60 ../harness/frwl ../../game/disc.iso
 ```
 
+With `--device /dev/dri` and the group of `/dev/dri/renderD128` (`--group-add`) in the `docker run`, OpenGL uses the
+computer's GPU. On an Intel UHD 630, the game then holds its 30 frames per second, four-player matches included.
+
 | Variable | What it does |
 |---|---|
-| `GL=1` | Draws with OpenGL, on llvmpipe, Mesa's software driver. Without it, frames are only counted, unless `SWITCH` or `REF` asks for the CPU renderer |
+| `GL=1` | Draws with OpenGL, on the GPU when the container has one, else on llvmpipe, Mesa's software driver. Without it, frames are only counted, unless `SWITCH` or `REF` asks for the CPU renderer |
 | `RT=1` | The renderer on a render thread, as on the Switch |
 | `GLCAP=N`, `GLCAP_AT="f f"` | Saves every Nth frame, or these ones, as `cap/gl_<frame>.tga` |
 | `SCRIPT=file` | Presses buttons: lines of `frame buttons [frames held]`. `200 A 10` accepts the language |
+| `PADS=n` | Controllers on ports 1 to n. In a script, `P2-A` presses player 2's A and `P2-UNPLUG 90` turns their controller off for 90 frames |
+| `FRAMEMS=66` | No frame shorter than 66 ms, to see the game on a slower machine |
 | `XBE_LANGUAGE=n` | The console's language: 1 English, 3 German, 4 French, 5 Spanish, 6 Italian |
 | `SKIP_INTROS=1`, `OPEN_MISSIONS=1`, `SAVES=1` | As in `settings.ini`; saves in `save/`, as on the Switch |
 | `FILESWAP="a=b"` | Opens file `b` when the game asks for `a`: a short movie in place of a long one |

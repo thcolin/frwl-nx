@@ -2,9 +2,10 @@
 // SCRIPT file: lines of "frame buttons [frames held]", held 8 frames by default, # comments; buttons joined by +:
 // UP DOWN LEFT RIGHT START BACK A B X Y BLACK WHITE LT RT LTHUMB RTHUMB, LS LSD LSL LSR (left stick up, down, left,
 // right), RS RSD RSL RSR (the right stick), UNPLUG (no controller on that port for that long). P2- to P4- in front:
-// that controller's, player 1's without it
+// that controller's, player 1's without it. COMPLETE ends the mission as the level's own message does (0xFF320)
 // cmd in the run folder: lines of "buttons [frames held]" pressed once from the frame they are read, then removed.
 // Write it under another name and rename it, or half of it may be read
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -14,6 +15,7 @@
 #include "core/input.h"
 #include "core/log.h"
 #include "harness.h"
+#include "kernel/kernel.h"
 
 namespace input {
 
@@ -25,6 +27,23 @@ struct Press {
     std::string buttons;
     double len;
 };
+
+std::atomic<bool> g_complete{false};
+
+// on the game's own thread, once a press
+void CompleteMission(bool pressed) {
+    static bool done = false;
+    if (!pressed) done = false;
+    if (!pressed || done || !kernel::Current()) return;
+    done = true;
+    constexpr uint32_t kMissions = 0x77F570, kComplete = 0xFEA90;  // thiscall on the missions' object
+    X86Context& ctx = kernel::CurrentContext();
+    const uint32_t ecx = ctx.ecx;
+    ctx.ecx = kernel::R32(kMissions);
+    LOGI("harness: mission completed");
+    kernel::CallGuest(ctx, kComplete, nullptr, 0);
+    ctx.ecx = ecx;
+}
 
 Press MakePress(double at, const char* buttons, double len) {
     int port = 0;
@@ -83,6 +102,7 @@ void Apply(const std::string& s, Pad& p) {
         else if (b == "LTHUMB") p.buttons |= 64;
         else if (b == "RTHUMB") p.buttons |= 128;
         else if (b == "UNPLUG") p.connected = false;
+        else if (b == "COMPLETE") g_complete = true;
     }
 }
 
@@ -115,6 +135,7 @@ Pad Poll(int port) {
                 if (s.port == port && t >= s.at && t <= s.at + s.len) Apply(s.buttons, p);
         if (!p.connected) p = {};
     }
+    if (port == 0) CompleteMission(g_complete.exchange(false));
     if (app::kGame.pad) app::kGame.pad(port, p);
     return p;
 }
