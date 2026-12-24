@@ -12,8 +12,8 @@ namespace sw::menu {
 void Update();
 bool IsOpen();
 // for the game's controller: true when it should see nothing pressed (the menu is open, or the buttons that closed
-// it are still held); hide_back: - is part of the menu's combination being pressed, keep it from the game
-bool Blocking(bool& hide_back);
+// it are still held)
+bool Blocking();
 // the settings the renderer and the game read on their own threads (volume, resolution, screen, upscaling): at start,
 // and from the menu as they change
 void ApplyPicture(const Settings& s);

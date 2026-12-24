@@ -11,6 +11,7 @@
 
 #include "core/log.h"
 #include "switch/clocks.h"
+#include "switch/pads.h"
 #include "switch/rumble.h"
 #include "switch/screen.h"
 #include "switch/settings.h"
@@ -53,7 +54,6 @@ struct Item {
 
 std::atomic<bool> g_open{false};
 std::atomic<bool> g_block{false};      // the buttons that closed the menu are still held
-std::atomic<bool> g_combo{false};      // ZL and ZR held: - belongs to the menu
 int g_sel = 0;
 std::vector<Item> g_items;
 std::string g_flash;
@@ -592,24 +592,21 @@ void ApplyPicture(const Settings& s) {
 
 bool IsOpen() { return g_open; }
 
-bool Blocking(bool& hide_back) {
-    hide_back = g_combo.load(std::memory_order_relaxed);
+bool Blocking() {
     return g_open.load(std::memory_order_relaxed) || g_block.load(std::memory_order_relaxed);
 }
 
 void Update() {
-    static PadState pad;
+    static pads::Any pad;  // any player's controller opens the menu and drives it
     static bool init = false;
     if (!init) {
-        padInitializeDefault(&pad);
         hidInitializeTouchScreen();
         init = true;
         ApplyLive();
     }
-    padUpdate(&pad);
-    uint64_t held = padGetButtons(&pad), down = padGetButtonsDown(&pad), now = NowMs();
+    pad.Update();
+    uint64_t held = pad.Held(), down = pad.Down(), now = NowMs();
     const uint64_t combo = HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Minus;
-    g_combo = (held & (HidNpadButton_ZL | HidNpadButton_ZR)) == (HidNpadButton_ZL | HidNpadButton_ZR);
     // the stick's directions count as buttons in libnx: only real buttons keep the game's pad empty
     const uint64_t sticks = HidNpadButton_StickLLeft | HidNpadButton_StickLUp | HidNpadButton_StickLRight |
                             HidNpadButton_StickLDown | HidNpadButton_StickRLeft | HidNpadButton_StickRUp |
@@ -625,7 +622,7 @@ void Update() {
     UpdateLive(now);
     rumble::Update(g_open || g_block || appletGetFocusState() != AppletFocusState_InFocus);
 
-    bool combo_now = (held & combo) == combo && (down & combo);
+    bool combo_now = pad.Together(combo) && (down & combo);
     if (!g_open) {
         if (combo_now) Open();
     } else if (combo_now) {
@@ -634,7 +631,7 @@ void Update() {
         Close();
     } else {
         const int n = int(g_items.size());
-        HidAnalogStickState l = padGetStickPos(&pad, 0);
+        HidAnalogStickState l = pad.Left();
         const int t = 20000;
         bool dir[4] = {(held & HidNpadButton_Up) || l.y > t, (held & HidNpadButton_Down) || l.y < -t,
                        (held & HidNpadButton_Left) || l.x < -t, (held & HidNpadButton_Right) || l.x > t};

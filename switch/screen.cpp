@@ -15,6 +15,7 @@
 #include "gl/dk_gl.h"
 #include "gl/gl_api.h"
 #include "gl/gl_backend.h"
+#include "switch/pads.h"
 #include "switch/state.h"
 
 namespace sw {
@@ -528,16 +529,10 @@ void Reinit(Renderer r) {
 }
 
 bool QuitRequested() {
-    static PadState pad;
-    static bool init = false;
+    static pads::Any pad;
     static uint64_t held_since = 0;
-    if (!init) {
-        padInitializeDefault(&pad);
-        init = true;
-    }
-    padUpdate(&pad);
-    uint64_t b = padGetButtons(&pad);
-    if ((b & HidNpadButton_Plus) && (b & HidNpadButton_Minus)) {
+    pad.Update();
+    if (pad.Together(HidNpadButton_Plus | HidNpadButton_Minus)) {
         uint64_t now = armTicksToNs(armGetSystemTick());
         if (!held_since) held_since = now;
         return now - held_since > 1'000'000'000ull;

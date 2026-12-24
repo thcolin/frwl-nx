@@ -34,6 +34,7 @@
 #include "switch/clocks.h"
 #include "switch/folders.h"
 #include "switch/menu.h"
+#include "switch/pads.h"
 #include "switch/profiler.h"
 #include "switch/rumble.h"
 #include "switch/saves.h"
@@ -56,12 +57,12 @@ namespace {
 // a message on the screen until + is pressed
 [[noreturn]] void Fail(const char* title, const std::string& detail) {
     sw::Message(title, detail, "Press + to go back to the Homebrew Menu.");
-    PadState pad;
-    padInitializeDefault(&pad);
+    sw::pads::Any pad;
+    pad.Update();
     while (appletMainLoop()) {
         sw::Pump();
-        padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & HidNpadButton_Plus) break;
+        pad.Update();
+        if (pad.Down() & HidNpadButton_Plus) break;
         svcSleepThread(16'000'000);
     }
     logx::Sync();
@@ -97,12 +98,11 @@ uint32_t ConsoleLanguage(std::string& name) {
 
 // buttons held as the program starts (the pad needs a few updates to report them)
 uint64_t HeldAtStart() {
-    PadState pad;
-    padInitializeDefault(&pad);
+    sw::pads::Any pad;
     uint64_t held = 0;
     for (int i = 0; i < 6; i++) {
-        padUpdate(&pad);
-        held |= padGetButtons(&pad);
+        pad.Update();
+        held |= pad.Held();
         svcSleepThread(16'000'000);
     }
     return held;
@@ -118,7 +118,7 @@ std::string Folder(const char* argv0) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    sw::pads::Init();
     std::string dir = Folder(argc > 0 ? argv[0] : nullptr);
     chdir(dir.c_str());
     // a message when the port goes to the HOME menu, to give the system its clocks back (sw::clocks)

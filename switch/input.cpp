@@ -1,46 +1,33 @@
-// The Switch's controls as the console's controller on port 0. Face buttons go by letter by default, as the game's
+// The Switch's controllers as the console's, one a port (switch/pads). Face buttons go by letter by default, as the game's
 // prompts show them: Xbox A is the Switch's A. The debug menu's Buttons setting maps them by position instead: Xbox A
 // (bottom) is the Switch's B, Xbox B (right) is A, Xbox X (left) is Y, Xbox Y (top) is X. L and R are the Xbox's white
 // and black buttons, ZL and ZR the triggers, + is Start and - is Back. The debug menu's combination (ZL + ZR + -) and
 // the menu itself don't reach the game. The game's rumble goes to switch/rumble.
 #include <switch.h>
 
-#include <mutex>
-
 #include "app/app.h"
 #include "core/input.h"
 #include "switch/menu.h"
+#include "switch/pads.h"
 #include "switch/rumble.h"
 #include "switch/state.h"
 
 namespace input {
 
-namespace {
-std::mutex g_lock;
-PadState g_pad;
-bool g_init = false;
-}  // namespace
-
 void Init() {}
 
 Pad Poll(int port) {
     Pad p;
-    p.connected = port == 0;
-    if (port == 0) {
-        std::lock_guard<std::mutex> lock(g_lock);
-        if (!g_init) {
-            padInitializeDefault(&g_pad);
-            g_init = true;
-        }
-        padUpdate(&g_pad);
-        uint64_t b = padGetButtons(&g_pad);
+    uint64_t b;
+    HidAnalogStickState l, r;
+    p.connected = sw::pads::Read(port, b, l, r);
+    if (p.connected) {
         // the debug menu's: nothing for the game while it is open, and not the - of its combination
-        bool hide_back = false;
-        if (sw::menu::Blocking(hide_back)) {
+        if (sw::menu::Blocking()) {
             if (app::kGame.pad) app::kGame.pad(port, p);
             return p;
         }
-        if (hide_back) b &= ~uint64_t(HidNpadButton_Minus);
+        if ((b & HidNpadButton_ZL) && (b & HidNpadButton_ZR)) b &= ~uint64_t(HidNpadButton_Minus);
         if (b & HidNpadButton_Up) p.buttons |= 1;
         if (b & HidNpadButton_Down) p.buttons |= 2;
         if (b & HidNpadButton_Left) p.buttons |= 4;
@@ -59,7 +46,6 @@ Pad Poll(int port) {
         press(5, HidNpadButton_L);   // white
         press(6, HidNpadButton_ZL);  // left trigger
         press(7, HidNpadButton_ZR);  // right trigger
-        HidAnalogStickState l = padGetStickPos(&g_pad, 0), r = padGetStickPos(&g_pad, 1);
         auto clamp = [](int v) { return int16_t(v > 32767 ? 32767 : v < -32767 ? -32767 : v); };
         p.lx = clamp(l.x);
         p.ly = clamp(l.y);
@@ -72,7 +58,7 @@ Pad Poll(int port) {
 
 void Rumble(int port, uint16_t left, uint16_t right) {
     if (app::kGame.rumble) app::kGame.rumble(port, left, right);
-    if (port == 0) sw::rumble::Set(left, right);
+    sw::rumble::Set(port, left, right);
 }
 
 }  // namespace input
