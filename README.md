@@ -135,9 +135,9 @@ have enough memory, and the port says so.
 
 ## Saving
 
-**The game never saves by itself.** It offers to when you leave the mission map. After a mission the map is where you
-are: press **B** and answer yes. In the middle of a mission, press **+**, quit the mission from Options, then press
-**B** on the map. That loses the progress in the mission.
+**The game never saves by itself.** It offers to at the end of a mission, after the results, and when you leave the
+mission map: press **B** there and answer yes. In the middle of a mission, press **+**, quit the mission from Options,
+then press **B** on the map. That loses the progress in the mission.
 
 ## Controls
 
