@@ -36,7 +36,7 @@ void CompleteMission(bool pressed) {
     if (!pressed) done = false;
     if (!pressed || done || !kernel::Current()) return;
     done = true;
-    constexpr uint32_t kMissions = 0x77F570, kComplete = 0xFEA90;  // thiscall on the missions' object
+    constexpr uint32_t kMissions = 0x77F570, kComplete = 0x14FE8;  // thiscall on the missions' object, 0xFEA90
     X86Context& ctx = kernel::CurrentContext();
     const uint32_t ecx = ctx.ecx;
     ctx.ecx = kernel::R32(kMissions);
