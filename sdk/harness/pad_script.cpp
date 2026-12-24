@@ -1,9 +1,12 @@
-// pad 0 from a script, then GameInfo::pad as on Windows
+// the pads from a script, then GameInfo::pad as on Windows. PADS=n: controllers on ports 1 to n (default 1)
 // SCRIPT file: lines of "frame buttons [frames held]", held 8 frames by default, # comments; buttons joined by +:
 // UP DOWN LEFT RIGHT START BACK A B X Y BLACK WHITE LT RT LTHUMB RTHUMB, LS LSD LSL LSR (left stick up, down, left,
-// right), RS RSD RSL RSR (the right stick)
-// cmd in the run folder: "buttons [frames held]" pressed once from the frame it is read, then removed
+// right), RS RSD RSL RSR (the right stick), UNPLUG (no controller on that port for that long). P2- to P4- in front:
+// that controller's, player 1's without it
+// cmd in the run folder: lines of "buttons [frames held]" pressed once from the frame they are read, then removed.
+// Write it under another name and rename it, or half of it may be read
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -18,9 +21,19 @@ namespace {
 
 struct Press {
     double at;
+    int port;
     std::string buttons;
     double len;
 };
+
+Press MakePress(double at, const char* buttons, double len) {
+    int port = 0;
+    if (buttons[0] == 'P' && buttons[1] >= '1' && buttons[1] <= '4' && buttons[2] == '-') {
+        port = buttons[1] - '1';
+        buttons += 3;
+    }
+    return {at, port, buttons, len};
+}
 
 std::vector<Press> LoadScript() {
     std::vector<Press> v;
@@ -30,7 +43,7 @@ std::vector<Press> LoadScript() {
         while (std::fgets(line, sizeof line, f)) {
             char b[64];
             double t, len = 8;
-            if (line[0] != '#' && std::sscanf(line, "%lf %63s %lf", &t, b, &len) >= 2) v.push_back({t, b, len});
+            if (line[0] != '#' && std::sscanf(line, "%lf %63s %lf", &t, b, &len) >= 2) v.push_back(MakePress(t, b, len));
         }
         std::fclose(f);
         LOGI("harness: pad script %s, %zu presses", p, v.size());
@@ -69,6 +82,7 @@ void Apply(const std::string& s, Pad& p) {
         else if (b == "WHITE") p.analog[5] = 255;
         else if (b == "LTHUMB") p.buttons |= 64;
         else if (b == "RTHUMB") p.buttons |= 128;
+        else if (b == "UNPLUG") p.connected = false;
     }
 }
 
@@ -76,22 +90,30 @@ void Apply(const std::string& s, Pad& p) {
 
 Pad Poll(int port) {
     static const std::vector<Press> script = LoadScript();
-    static Press live{-1, "", 0};
+    static const long pads = harness::Env("PADS", 1);
+    static std::vector<Press> live;
+    static std::mutex lock;  // the game's thread and the runtime's port poller
     Pad p;
-    p.connected = port == 0;
-    if (port == 0) {
+    p.connected = port < pads;
+    if (p.connected) {
+        std::lock_guard<std::mutex> hold(lock);
         double t = double(harness::g_frames.load());
         std::string cmd = (app::ExeDir() / "cmd").string();
         if (FILE* f = std::fopen(cmd.c_str(), "r")) {
-            char b[64] = {};
-            double len = 3;
-            if (std::fscanf(f, "%63s %lf", b, &len) >= 1) live = {t, b, len};
+            char line[160];
+            while (std::fgets(line, sizeof line, f)) {
+                char b[64];
+                double len = 3;
+                if (std::sscanf(line, "%63s %lf", b, &len) >= 1) live.push_back(MakePress(t, b, len));
+            }
             std::fclose(f);
             std::remove(cmd.c_str());
         }
-        for (const Press& s : script)
-            if (t >= s.at && t <= s.at + s.len) Apply(s.buttons, p);
-        if (live.at >= 0 && t >= live.at && t <= live.at + live.len) Apply(live.buttons, p);
+        std::erase_if(live, [t](const Press& s) { return t > s.at + s.len; });
+        for (const std::vector<Press>* list : {&script, static_cast<const std::vector<Press>*>(&live)})
+            for (const Press& s : *list)
+                if (s.port == port && t >= s.at && t <= s.at + s.len) Apply(s.buttons, p);
+        if (!p.connected) p = {};
     }
     if (app::kGame.pad) app::kGame.pad(port, p);
     return p;
@@ -101,10 +123,11 @@ Pad Poll(int port) {
 void Rumble(int port, uint16_t left, uint16_t right) {
     if (app::kGame.rumble) app::kGame.rumble(port, left, right);
     static const bool log = std::getenv("RUMBLELOG") != nullptr;
-    static uint32_t last = 0;
+    static uint32_t last[4] = {};
+    if (port < 0 || port > 3) return;
     uint32_t v = uint32_t(left) << 16 | right;
-    if (log && v != last) LOGI("rumble: frame %llu port %d left %u right %u", (unsigned long long)harness::g_frames, port, left, right);
-    last = v;
+    if (log && v != last[port]) LOGI("rumble: frame %llu port %d left %u right %u", (unsigned long long)harness::g_frames, port, left, right);
+    last[port] = v;
 }
 
 }  // namespace input

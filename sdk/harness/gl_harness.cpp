@@ -1,7 +1,8 @@
 // GL=1: the test build draws with the GL renderer (gl/) on a headless EGL context (Mesa, llvmpipe without a GPU),
 // every frame, into a 1280x720 screen like the Switch's. Paced to 60 frames a second when it keeps up. The picture as
 // the Switch's debug menu sets it: XBE_RES=720 or 1080 drawn that tall, XBE_SIDES=1 the picture's sides blurred,
-// XBE_SHARP=1 the sharper upscaling, XBE_ANISO=16 anisotropic texture filtering.
+// XBE_SHARP=1 the sharper upscaling, XBE_ANISO=16 anisotropic texture filtering. FRAMEMS=66: no frame shorter than that,
+// to see how the game runs on a slower machine.
 // GLCAP=N: every Nth frame's screen saved as cap/gl_<frame>.tga (the 4:3 picture, 960x720, or the whole screen
 // with sides); GLCAP_AT="f f ...": those
 // frames too. GLREC="from to": the screen's 4:3 picture of those frames into cap/rec.mp4 at 60 frames a second
@@ -191,7 +192,8 @@ public:
         if (count_) glcount::Frame("renderer");
 #endif
         // the Switch's pace: a frame every `blanks_` 60ths of a second of the guest's clock at most
-        auto due = last_ + std::chrono::nanoseconds(kernel::HostNsFor(16666667 * int64_t(blanks_)));
+        static const int64_t shortest = Env("FRAMEMS") * 1000000;
+        auto due = last_ + std::chrono::nanoseconds(kernel::HostNsFor(std::max(16666667 * int64_t(blanks_), shortest)));
         auto now = std::chrono::steady_clock::now();
         if (now < due) std::this_thread::sleep_until(due);
         last_ = std::chrono::steady_clock::now();
