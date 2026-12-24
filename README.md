@@ -81,8 +81,8 @@ You need:
 - your **European (PAL)** Xbox disc of 007: From Russia with Love, as a disc image (`.iso`). Its `default.xbe`, the
   game's program, has the SHA-1 `dfb8a4707a4864fcddd80d6e751bfa823da35ca2`; step 2 takes it out of the image and shows
   it. The American one (`293728918a3b33e59d28356edd5379619ff0bda6`) differs only by its header, and has not been tried;
-- Docker, on macOS or Linux, with 5 GB of free space besides the disc image, and 4 GB of memory for 8 jobs. It was only
-  built on an Apple Silicon Mac, in about 20 minutes.
+- Docker, on macOS or Linux, with 5 GB of free space besides the disc image, and 4 GB of memory for 8 jobs. It was built
+  on an Apple Silicon Mac, in about 20 minutes, and on an x86-64 Linux computer.
 
 ```sh
 git clone https://github.com/thcolin/frwl-nx.git && cd frwl-nx

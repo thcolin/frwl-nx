@@ -13,8 +13,6 @@ constexpr int kSlots = 5;  // handheld, No1, No2, No3, No4: bit n of the masks b
 extern const HidNpadIdType kSlotIds[kSlots];
 
 void Init();
-// the slots that hold a controller now
-unsigned Connected();
 // the slots of the player on that port, 0 without one. Any thread
 unsigned Slots(int port);
 // that player's buttons and sticks, those of both controllers when there are two; false without one. Any thread

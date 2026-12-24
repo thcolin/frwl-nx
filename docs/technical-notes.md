@@ -19,6 +19,25 @@ host replaces. It starts from 007-Project-Russia's, without its hooks; the eight
 each was found. A `sub_XXXXXXXX` written in `src/game/` takes the place of the recompiled function, which stays callable
 as `__imp__sub_XXXXXXXX`.
 
+## The game's clock
+
+`sub_00335960` measures the milliseconds since the frame before, keeps them between 1 and 50 (`0x7379DC`, `0x7379E0`), and
+moves the game by that much (`0x824364`, in seconds; `0x824360` is the total in ms). The game therefore keeps its speed when
+frames drop, down to 20 a second, and slows only below.
+
+## Split screen
+
+The missions' object (`[0x77F570]`) is shared by the two modes: `+0xA8` is 1 in multiplayer, `+0xB4` the list of maps,
+`+0xB8` the chosen one, and bit 0 of `+0xBC` is set while one is played. The rules are in `[0x77F708]`: `+0xC` the game type
+(0 classic, 1 sabotage, 2 dogfight), `+0x54` the number of players, `+0x58` the time limit in minutes, `+0x5C` the score
+limit, bit 7 of `+0x60` teams, and `+0x550` the character of each port's player, -1 without one.
+
+- **Controllers.** `switch/pads.cpp` gives each player their controllers, by the rule at the top of `switch/pads.h`. From the
+  choice of the characters to the way back to the multiplayer menu (`MatchPorts`, `src/game/match.cpp`), a controller that
+  goes off leaves its place empty: the game pauses and asks for that port's controller.
+- **Buttons held together** that belong to the port, ZL + ZR + − and + with −, count on one controller only.
+- **Test of the rule**, on a computer: `cc -o nx_slots tools/test/nx_slots_test.c && ./nx_slots`.
+
 ## Bugs that come from running on several cores
 
 The Xbox has one core. Two pieces of EA's code rely on it.

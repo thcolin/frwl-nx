@@ -75,13 +75,6 @@ void Init() {
     for (int i = 0; i < kSlots; i++) padInitialize(&g_pads[i], kSlotIds[i]);
 }
 
-unsigned Connected() {
-    unsigned on = 0;
-    for (int i = 0; i < kSlots; i++)
-        if (hidGetNpadStyleSet(kSlotIds[i])) on |= 1u << i;
-    return on;
-}
-
 unsigned Slots(int port) {
     if (port < 0 || port >= NX_PADS) return 0;
     std::lock_guard<std::mutex> lock(g_lock);
