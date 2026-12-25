@@ -67,20 +67,27 @@ constexpr uint32_t kWidgetX = 0x0C, kWidgetChild = 0x18, kWidgetNext = 0x1C;
 
 thread_local float g_pivot = 0;  // with kPivot: a share of the view
 constexpr float kPivot = -2, kOwnMiddle = -3;
-uint32_t g_markers[8] = {};  // the last views' objects
+// Their groups, by object. Only compared with the widgets being drawn, never read: the game frees them with the level
+struct Markers {
+    uint32_t object, groups[kPlayers + 2];
+};
+Markers g_markers[4] = {};
+// the group just met in the tree walk, and whether the walk is inside one
+thread_local bool g_marker_next = false, g_in_marker = false;
 
 void NoteMarkers(uint32_t object) {
     static uint32_t next = 0;
-    for (uint32_t m : g_markers)
-        if (m == object) return;
-    g_markers[next++ % std::size(g_markers)] = object;
+    Markers* m = std::find_if(std::begin(g_markers), std::end(g_markers), [&](const Markers& k) { return k.object == object; });
+    if (m == std::end(g_markers)) m = &g_markers[next++ % std::size(g_markers)];
+    m->object = object;
+    for (uint32_t i = 0; i < kPlayers; i++) m->groups[i] = R32(object + kPlayerMarkers + 4 * i);
+    m->groups[kPlayers] = R32(object + kBombIcon);
+    m->groups[kPlayers + 1] = R32(object + kBombMarker);
 }
 
-bool Holds(uint32_t widget, uint32_t wanted, int depth = 0) {
-    if (widget == wanted) return true;
-    if (depth > 3) return false;
-    for (uint32_t c = R32(widget + kWidgetChild); c; c = R32(c + kWidgetNext))
-        if (Holds(c, wanted, depth + 1)) return true;
+bool IsMarker(uint32_t widget) {
+    for (const Markers& m : g_markers)
+        if (std::find(std::begin(m.groups), std::end(m.groups), widget) != std::end(m.groups)) return true;
     return false;
 }
 
@@ -90,19 +97,6 @@ uint32_t FirstImage(uint32_t widget, int depth = 0) {
     if (depth > 3) return 0;
     for (uint32_t c = R32(widget + kWidgetChild); c; c = R32(c + kWidgetNext))
         if (uint32_t found = FirstImage(c, depth + 1)) return found;
-    return 0;
-}
-
-// the marker a widget belongs to, 0 for the rest of the HUD
-uint32_t MarkerOf(uint32_t widget) {
-    for (uint32_t object : g_markers) {
-        if (!object) continue;
-        for (uint32_t i = 0; i < kPlayers + 2; i++) {
-            const uint32_t at = i < kPlayers ? kPlayerMarkers + 4 * i : i == kPlayers ? kBombIcon : kBombMarker;
-            const uint32_t marker = R32(object + at);
-            if (marker && Holds(marker, widget)) return marker;
-        }
-    }
     return 0;
 }
 
@@ -209,13 +203,27 @@ X86_FUNC(sub_00017ADB) {
     g_anchor = kOff;
 }
 
-// tree walk 0x3583B0, before a widget's Draw: esi the widget, [esp] its position in shares of the view
+// the walk of a list of widgets, thiscall; after a widget's Draw it calls itself for the widget's children
+X86_EXTERN_FUNC(__imp__sub_003583B0);
+X86_FUNC(sub_003583B0) {
+    const bool was = g_in_marker;
+    g_in_marker |= g_marker_next;
+    g_marker_next = false;
+    __imp__sub_003583B0(ctx, base);
+    g_in_marker = was;
+}
+
+// in the walk, before a widget's Draw: esi the widget, [esp] its position in shares of the view
 void WideWidgetBegin(X86Context& ctx, uint8_t*) {
     if (!game::g_wide) return;
-    if (const uint32_t marker = MarkerOf(ctx.esi)) {
-        const uint32_t image = FirstImage(marker);
+    g_marker_next = false;
+    if (!g_in_marker && IsMarker(ctx.esi)) {
+        const uint32_t image = FirstImage(ctx.esi);
         const float width = image ? G<float>(image + kImageWidth) * G<float>(image + kImageScale) : 0;
-        g_pivot = G<float>(marker + kWidgetX) + width / 2;
+        g_pivot = G<float>(ctx.esi + kWidgetX) + width / 2;
+        g_marker_next = true;
+    }
+    if (g_marker_next || g_in_marker) {
         g_anchor = kPivot;
         return;
     }
