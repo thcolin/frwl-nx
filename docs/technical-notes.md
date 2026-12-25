@@ -46,6 +46,23 @@ limit, bit 7 of `+0x60` teams, and `+0x550` the character of each port's player,
   other maps the game asks for another map or type.
 - **Test of the rule**, on a computer: `cc -o nx_slots tools/test/nx_slots_test.c && ./nx_slots`.
 
+## 16:9
+
+The Xbox game has no widescreen mode: its scripts' `GetWidescreen` always answers no (`0x1BF830`) and `SetWidescreen` does
+nothing. `src/game/wide.cpp`, after the PC port, adds one. The game still lays its picture out on 640x480; the renderer
+draws that 4/3 wider (853x480), and:
+
+- **the view**: `RwCameraSetViewWindow` (`0x264900`) gives the cameras that draw to the screen a wider window, for one view
+  or split screen's (640x240, 320x240). The game culls with the same window, so what comes in at the sides is drawn;
+- **the HUD**: each widget (tree walk `0x3583B0`) is squeezed back and anchored left, centre or right by its place in its
+  view. The markers over players and bombs follow a point of the scene, and are squeezed about their own middle;
+- **menus and movies** (`0x2DDE7B`, `0x438370`) stay 4:3 in the middle, black beside them. The panel that tells a player
+  who killed them comes from the menus' player too, and stays in the middle of that player's view;
+- **the sniper rifle's mask** is a quad the size of the view, and the only flat draw with its texture coordinates in `v9`.
+  `IsScopeMask` in `gl/gl_backend.cpp` finds it, and its circle keeps its shape.
+
+`WIDE=1` turns it on in the Linux harness.
+
 ## Bugs that come from running on several cores
 
 The Xbox has one core. Two pieces of EA's code rely on it.

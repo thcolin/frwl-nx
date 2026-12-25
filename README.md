@@ -169,6 +169,7 @@ bottom. They are kept in `settings.ini`. The ones a player may want:
 | Setting | What it does |
 |---|---|
 | Resolution | 480p as on the Xbox, 720p or 1080p. Only 480p was measured with the current renderer |
+| Screen | 4:3 as on the Xbox, with black or blurred sides, or 16:9: more of the scene at the sides, split screen included. Menus and movies stay 4:3. 16:9 was only seen on Linux so far |
 | Upscaling | how the picture is enlarged to the screen: smooth, or sharp |
 | Buttons | by letter, or placed as on an Xbox controller |
 | CPU, GPU and memory clocks | stock unless you choose others. Leave them on stock if you use sys-clk |
@@ -212,7 +213,7 @@ work with this game and is switched off.
 - [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) by TGP482: the recompiler and the runtime, copied in `sdk/`
   with SantiBros's changes and this port's.
 - [007FRWL-XBERecomp](https://github.com/TGP482/007FRWL-XBERecomp) by TGP482, the PC port of this game: sound effects,
-  Direct3D calls, movie skipping.
+  Direct3D calls, movie skipping, 16:9.
 - [007-Project-Russia](https://github.com/M1LT0N3R2431/007-Project-Russia) by M1LT0N3R2431, the Android port of this
   game: the configuration this one starts from.
 - [XbSymbolDatabase](https://github.com/Cxbx-Reloaded/XbSymbolDatabase), to find the Xbox libraries in the program.

@@ -6,5 +6,7 @@ namespace game {
 // second player's character to the way back to the multiplayer menu, the scores and a match played again included: a
 // controller that sleeps between two matches must not renumber the players. Any thread, once the image is in memory
 unsigned MatchPorts();
+// a match is being played, not its menus or its scores
+bool MatchPlayed();
 
 }  // namespace game

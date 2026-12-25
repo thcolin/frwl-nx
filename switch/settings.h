@@ -6,8 +6,8 @@
 namespace sw {
 
 enum class Counter { Off, Fps, Full };
-// the sides of the 4:3 picture: black, or the picture blurred
-enum class Screen { Black, Blur };
+// the 4:3 picture with black sides, or with the picture blurred there; or a 16:9 one (src/game/wide.cpp)
+enum class Screen { Black, Blur, Wide };
 enum class Rumble { Off, Low, Medium, High };
 // the face buttons: by letter, as the game's prompts show them (the game's A is the Switch's A), or by position, as on
 // the Xbox's controller (the game's A is the Switch's B, the bottom one)

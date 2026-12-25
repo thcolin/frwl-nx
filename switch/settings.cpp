@@ -79,7 +79,7 @@ void LoadSettings() {
             int n = std::atoi(v.c_str());
             if (n == 480 || n == 720 || n == 1080) s.resolution = uint32_t(n);
         } else if (k == "screen") {
-            s.screen = v == "4:3-blur" ? Screen::Blur : Screen::Black;
+            s.screen = v == "4:3-blur" ? Screen::Blur : v == "16:9" ? Screen::Wide : Screen::Black;
         } else if (k == "upscaling") {
             s.sharp = v == "sharp";
         } else if (k == "anisotropic") {
@@ -126,7 +126,8 @@ void SaveSettings() {
          "# Delete this file to go back to the recommended settings.\n"
       << "resolution=" << s.resolution << "p" << (s.resolution < 1000 ? "      " : "     ")
       << "# 480p (the console's), 720p, 1080p\n"
-      << "screen=" << (s.screen == Screen::Blur ? "4:3-blur" : "4:3") << "    # 4:3, 4:3-blur (the sides black, or the picture blurred)\n"
+      << "screen=" << (s.screen == Screen::Blur ? "4:3-blur" : s.screen == Screen::Wide ? "16:9" : "4:3")
+      << "    # 4:3, 4:3-blur (the sides black, or the picture blurred), 16:9\n"
       << "upscaling=" << (s.sharp ? "sharp" : "smooth") << "  # smooth, sharp\n"
       << "anisotropic=" << (s.anisotropy > 1 ? std::to_string(s.anisotropy) + "x" : std::string("off"))
       << "   # texture filtering: off, 2x, 4x, 8x, 16x\n"

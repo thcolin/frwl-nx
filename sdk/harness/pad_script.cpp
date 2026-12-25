@@ -2,7 +2,8 @@
 // SCRIPT file: lines of "frame buttons [frames held]", held 8 frames by default, # comments; buttons joined by +:
 // UP DOWN LEFT RIGHT START BACK A B X Y BLACK WHITE LT RT LTHUMB RTHUMB, LS LSD LSL LSR (left stick up, down, left,
 // right), RS RSD RSL RSR (the right stick), UNPLUG (no controller on that port for that long). P2- to P4- in front:
-// that controller's, player 1's without it. COMPLETE ends the mission as the level's own message does (0xFF320)
+// that controller's, player 1's without it. COMPLETE ends the mission as the level's own message does (0xFF320), WIDE and NARROW
+// choose 16:9 or 4:3, as WIDE=1 does for the start
 // cmd in the run folder: lines of "buttons [frames held]" pressed once from the frame they are read, then removed.
 // Write it under another name and rename it, or half of it may be read
 #include <atomic>
@@ -14,6 +15,7 @@
 #include "app/app.h"
 #include "core/input.h"
 #include "core/log.h"
+#include "game/options.h"
 #include "harness.h"
 #include "kernel/kernel.h"
 
@@ -103,6 +105,8 @@ void Apply(const std::string& s, Pad& p) {
         else if (b == "RTHUMB") p.buttons |= 128;
         else if (b == "UNPLUG") p.connected = false;
         else if (b == "COMPLETE") g_complete = true;
+        else if (b == "WIDE") game::g_wide = true;
+        else if (b == "NARROW") game::g_wide = false;
     }
 }
 

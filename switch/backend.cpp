@@ -11,6 +11,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "game/options.h"
 #include "gl/gl_backend.h"
 #include "gpu/backend.h"
 #include "gpu/texture.h"
@@ -110,6 +111,7 @@ public:
         p.height = sw::g_resolution.load(std::memory_order_relaxed);
         // the handheld screen has 720 rows: 1080p there would only be drawn to be shrunk, for half the frame rate
         if (p.height > 720 && appletGetOperationMode() != AppletOperationMode_Console) p.height = 720;
+        p.wide = game::g_wide;
         p.sides = sw::g_screen.load(std::memory_order_relaxed) == int(sw::Screen::Blur) ? glr::Picture::Sides::Blur
                                                                                         : glr::Picture::Sides::Black;
         p.sharp_movies = sw::g_sharp.load(std::memory_order_relaxed);

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <vector>
 
+#include "game/match.h"
 #include "game/options.h"
 #include "xdk/d3d8.h"
 #include "xdk/hle.h"
@@ -137,26 +138,40 @@ float ViewWidth() {
 
 float& X(uint32_t vertices, uint32_t i) { return G<float>(vertices + i * kVertexStride); }
 
-bool OnEdge(float x, float edge) { return std::fabs(x - edge) < 0.5f; }
-
-// A menu shape that touches a 4:3 side, the backdrop, is drawn again in black over the room beside it, with its own
+// A menu shape that reaches a 4:3 side, the backdrop, is drawn again in black over the room beside it, with its own
 // alpha, so that a fade darkens it too
 void DrawSideBar(X86Context& ctx, uint32_t type, uint32_t vertices, uint32_t count, float edge) {
     static const uint32_t bar = mem::AllocSystem(kMaxBarVertices * kVertexStride);
-    bool touches = false;
-    for (uint32_t i = 0; i < count; i++) touches |= OnEdge(X(vertices, i), edge);
-    if (!touches || count > kMaxBarVertices) return;
-    const float spare = kScreenWidth * (1 - kNarrow) / 2;
+    if (count > kMaxBarVertices) return;
+    const auto reaches = [&](float x) { return edge == 0 ? x < 0.5f : x > edge - 0.5f; };
+    float end = edge;  // backdrops go a little past the side
+    for (uint32_t i = 0; i < count; i++) end = edge == 0 ? std::min(end, X(vertices, i)) : std::max(end, X(vertices, i));
+    if (!reaches(end)) return;
+    bool any = false;
     std::memcpy(HostPtr(bar), HostPtr(vertices), count * kVertexStride);
     for (uint32_t i = 0; i < count; i++) {
         float& x = X(bar, i);
-        x = OnEdge(x, edge) ? edge : edge == 0 ? spare : kScreenWidth - spare;
+        any |= reaches(x);
+        x = reaches(x) ? edge : kScreenWidth / 2 + (end - kScreenWidth / 2) * kNarrow;
         const uint32_t colour = bar + i * kVertexStride + kVertexColour;
         W32(colour, R32(colour) & 0xFF000000);
     }
+    if (!any) return;
     g_bar = true;
     CallGuest(ctx, kIm2DRenderPrimitive, {type, bar, count});
     g_bar = false;
+}
+
+// The Flash player also draws each player's own panels, such as who killed them, over their view: these stay in its
+// middle. While a menu pauses the match, all is the menu's.
+float MenuMiddle(float left, float right, float y) {
+    constexpr uint32_t kPauses = 0x8375C0, kPlayerCount = 0x54, kOptions = 0x77F708;
+    constexpr float kHalf = kScreenWidth / 2;
+    const unsigned ports = game::MatchPorts();
+    if (!ports || !game::MatchPlayed() || R32(kPauses) || (left < kHalf && right > kHalf)) return kHalf;
+    const uint32_t players = R32(R32(kOptions) + kPlayerCount);
+    if (players < 3 || (players == 3 && y > 240)) return kHalf;
+    return left < kHalf ? kHalf / 2 : kHalf * 3 / 2;
 }
 
 }  // namespace
@@ -246,6 +261,9 @@ X86_FUNC(sub_00278AB0) {
         still = (*low + *high) / 2;
     } else if (g_anchor == kPivot) {
         still = g_pivot * width;
+    } else if (g_menu) {
+        const auto [low, high] = std::minmax_element(saved.begin(), saved.end());
+        still = MenuMiddle(*low, *high, G<float>(vertices + 4));
     }
     for (uint32_t i = 0; i < count; i++) X(vertices, i) = still + (saved[i] - still) * kNarrow;
     __imp__sub_00278AB0(ctx, base);

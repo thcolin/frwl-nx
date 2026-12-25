@@ -942,6 +942,10 @@ private:
     void RingsMade();
     VertexLayout& Layout(const Assembled& a);
     void DrawGeometry(const Assembled& a);
+    bool IsScopeMask(const State& s, const Assembled& a);
+    void SpreadScopeMask(Assembled& a);
+    std::vector<uint8_t> scope_;  // its vertices, spread
+    bool scope_now_ = false;      // the draw is one
     void FullScreen(GLuint program);
     void Blit(GLuint tex, float gamma, bool alpha, bool flip);
     void ReleaseOldTextures();
@@ -1658,7 +1662,8 @@ GLuint GlBackend::Sampler(const State& s, int i, const DrawTextures& st) {
     bool shadow = st.info[i].shadow != 0;
     // anisotropic filtering, when asked for, on mipmapped linear reads
     uint32_t aniso = st.levels[i] > 1 && min >= 2 && !shadow ? std::min(pic_.anisotropy, max_aniso_) : 1u;
-    uint32_t key_parts[12] = {mag, min, mip, t[kTssAddressU], t[kTssAddressV], t[kTssAddressW], t[kTssMipLodBias], t[kTssMaxMipLevel],
+    const uint32_t across = scope_now_ ? 3u : t[kTssAddressU];  // 3: held at the edge
+    uint32_t key_parts[12] = {mag, min, mip, across, t[kTssAddressV], t[kTssAddressW], t[kTssMipLodBias], t[kTssMaxMipLevel],
                               t[kTssBorderColor], shadow ? s.rs[kRsShadowFunc] | 0x10000u : 0u, st.levels[i] > 1 ? 1u : 0u, aniso};
     uint64_t key = Hash(key_parts, sizeof(key_parts));
     auto it = samplers_.find(key);
@@ -1672,7 +1677,7 @@ GLuint GlBackend::Sampler(const State& s, int i, const DrawTextures& st) {
     else fmin = lin(min) ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
     glSamplerParameteri(sm, GL_TEXTURE_MIN_FILTER, fmin);
     glSamplerParameteri(sm, GL_TEXTURE_MAG_FILTER, lin(mag) ? GL_LINEAR : GL_NEAREST);
-    glSamplerParameteri(sm, GL_TEXTURE_WRAP_S, Address(t[kTssAddressU]));
+    glSamplerParameteri(sm, GL_TEXTURE_WRAP_S, Address(across));
     glSamplerParameteri(sm, GL_TEXTURE_WRAP_T, Address(t[kTssAddressV]));
     glSamplerParameteri(sm, GL_TEXTURE_WRAP_R, Address(t[kTssAddressW]));
     glSamplerParameterf(sm, GL_TEXTURE_LOD_BIAS, Bits(t[kTssMipLodBias]));
@@ -2013,6 +2018,43 @@ void GlBackend::DrawGeometry(const Assembled& a) {
     perf_.verts += a.vertex_count;
 }
 
+// 16:9: the sniper rifle's round mask is a quad over the whole view, its positions in v0 and its texture's in v9, where
+// the game's other flat draws use v2. Its u is spread about the middle, so that the circle keeps its shape and the
+// texture's black edge, held there (Sampler), fills the sides. After 007FRWL-XBERecomp (IsScopeMask)
+bool GlBackend::IsScopeMask(const State& s, const Assembled& a) {
+    constexpr int kPosition = 0, kTexcoord = 9, kFlatTexcoord = 2;
+    if (a.vertex_count != 4 || !a.vertices.empty() || !s.textures[0]) return false;
+    if (!(a.regs >> kTexcoord & 1) || (a.regs >> kFlatTexcoord & 1)) return false;
+    float lo[4] = {1e9f, 1e9f, 1e9f, 1e9f}, hi[4] = {-1e9f, -1e9f, -1e9f, -1e9f};
+    for (int k = 0; k < 2; k++) {
+        const VertexElement& e = a.elements[size_t(k ? kTexcoord : kPosition)];
+        const VertexBuffer& b = a.buffers[e.buffer];
+        if (!b.src || !b.stride || size_t(3) * b.stride + e.offset + 8 > b.bytes) return false;
+        for (size_t v = 0; v < 4; v++) {
+            float p[2];
+            std::memcpy(p, b.src + v * b.stride + e.offset, sizeof p);
+            for (int i = 0; i < 2; i++) lo[k * 2 + i] = std::min(lo[k * 2 + i], p[i]), hi[k * 2 + i] = std::max(hi[k * 2 + i], p[i]);
+        }
+    }
+    constexpr uint32_t kSmallestView = 272;
+    const float x = float(s.viewport.x), y = float(s.viewport.y), w = float(s.viewport.w), h = float(s.viewport.h);
+    return s.viewport.w >= kSmallestView && lo[0] == x && lo[1] == y && hi[0] == x + w && hi[1] == y + h && lo[2] == 0 &&
+           lo[3] == 0 && hi[2] == 1 && hi[3] == 1;
+}
+
+void GlBackend::SpreadScopeMask(Assembled& a) {
+    const VertexElement& e = a.elements[9];
+    VertexBuffer& b = a.buffers[e.buffer];
+    scope_.assign(b.src, b.src + b.bytes);
+    for (size_t v = 0; v < 4; v++) {
+        float u;
+        std::memcpy(&u, scope_.data() + v * b.stride + e.offset, sizeof u);
+        u = 0.5f + (u - 0.5f) * 4 / 3;
+        std::memcpy(scope_.data() + v * b.stride + e.offset, &u, sizeof u);
+    }
+    b.src = scope_.data();
+}
+
 void GlBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     Own();
     const uint64_t t0 = Tick();
@@ -2027,6 +2069,8 @@ void GlBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     bool assembled = Assemble(s, prim, start, count, indices, a, raw);
     Lap(perf_.assemble, t);
     if (!assembled || (!a.index_count && !a.draw_count)) return;
+    if (const bool scope = pic_.wide && IsScopeMask(s, a); scope != scope_now_) scope_now_ = scope, stale_ |= kStaleSamplers;
+    if (scope_now_) SpreadScopeMask(a);
     if (a.topology == Topology::Points)  // drawn a pixel a point: sprites and sizes are not drawn yet
         LOG_FIRST(8, "gl: %u points, size %g, sprites %u, scale %u", a.draw_count ? a.draw_count : a.index_count,
                   Bits(s.rs[kRsPointSize]), s.rs[kRsPointSpriteEnable], s.rs[kRsPointScaleEnable]);

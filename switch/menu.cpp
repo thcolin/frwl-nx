@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "game/options.h"
 #include "switch/clocks.h"
 #include "switch/pads.h"
 #include "switch/rumble.h"
@@ -128,8 +129,11 @@ void Build() {
     screen.label = "Screen";
     screen.get = [](const Settings& s) { return uint32_t(s.screen); };
     screen.set = [](Settings& s, uint32_t v) { s.screen = Screen(v); };
-    screen.choices = {{uint32_t(Screen::Black), "4:3, black sides", ""}, {uint32_t(Screen::Blur), "4:3, blurred sides", ""}};
-    screen.help = "The picture keeps its 4:3 shape, with black or the picture blurred at the sides.";
+    screen.choices = {{uint32_t(Screen::Black), "4:3, black sides", ""},
+                      {uint32_t(Screen::Blur), "4:3, blurred sides", ""},
+                      {uint32_t(Screen::Wide), "16:9", "More to draw: if the frame rate drops, go back to 4:3."}};
+    screen.help = "4:3 is the console's picture, with black or the picture blurred at the sides. 16:9 fills the screen and shows "
+                  "more of the scene at the sides; menus and movies stay 4:3.";
     g_items.push_back(screen);
 
     Item up;
@@ -585,6 +589,7 @@ void ApplyPicture(const Settings& s) {
     g_volume.store(s.volume / 100.0f, std::memory_order_relaxed);
     g_resolution.store(s.resolution, std::memory_order_relaxed);
     g_screen.store(int(s.screen), std::memory_order_relaxed);
+    game::g_wide = s.screen == Screen::Wide && UsingGl();  // the CPU renderer draws the console's 640x480
     g_sharp.store(s.sharp, std::memory_order_relaxed);
     g_anisotropy.store(s.anisotropy, std::memory_order_relaxed);
     g_buttons.store(int(s.buttons), std::memory_order_relaxed);
