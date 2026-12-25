@@ -17,6 +17,15 @@ code_sections = [".text", "D3D", "XGRPH", "DSOUND", "D3DX", "XPP", ".idata"]
 0x309875 = ""  # Apt child draw, stored at [ebp+0x6C] by 0x309AFB
 0x3098D6 = ""  # its other one
 
+# 16:9 (src/game/wide.cpp), found by 007FRWL-XBERecomp: around each HUD widget's Draw
+[[hook]]
+at = 0x358423
+call = "WideWidgetBegin"
+
+[[hook]]
+at = 0x358426
+call = "WideWidgetEnd"
+
 # functions the host replaces or calls by name, 0 where the image has none
 [symbols]
 _CIacos                                              = 0x4F0244

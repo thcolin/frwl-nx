@@ -26,6 +26,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "game/options.h"
 #include "gl/gl_api.h"
 #include "gl/gl_backend.h"
 #include "gpu/backend.h"
@@ -132,12 +133,14 @@ public:
             q.anisotropy = uint32_t(std::max(1L, Env("XBE_ANISO")));
             return q;
         }();
-        return p;
+        glr::Picture now = p;
+        now.wide = game::g_wide;
+        return now;
     }
     // the part of the screen captures keep
     static void CapArea(uint32_t& w, uint32_t& x0) {
         static const bool whole = Env("XBE_SIDES");
-        w = whole ? kScreenW : 960;
+        w = whole || game::g_wide ? kScreenW : 960;
         x0 = (kScreenW - w) / 2;
     }
     void Presented(uint32_t drawn) override {

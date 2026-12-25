@@ -2709,9 +2709,9 @@ void GlBackend::GpuTimer() {
     gpu_q_at_ = next;
 }
 
-// 4:3 at the screen's height, its sides black or the picture blurred
+// 4:3 at the screen's height, its sides black or the picture blurred; or 16:9
 void GlBackend::PresentFrame(Target& t, uint32_t sw, uint32_t sh) {
-    constexpr float aspect = 4.0f / 3.0f;
+    const float aspect = pic_.wide ? 16.0f / 9.0f : 4.0f / 3.0f;
     float vw = std::min(float(sw), sh * aspect), vh = vw / aspect;
     Forget();
     glActiveTexture(GL_TEXTURE1);
@@ -2773,7 +2773,7 @@ void GlBackend::ApplyPicture() {
     uint32_t height = pic_.height ? pic_.height : guest_h_;
     if (!max_texture_) glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_);  // once: this runs every frame
     height = std::clamp<uint32_t>(height, guest_h_, uint32_t(std::max<GLint>(max_texture_, 4096)) * guest_h_ / 4096);
-    float sy = float(height) / float(guest_h_), sx = sy;
+    float sy = float(height) / float(guest_h_), sx = pic_.wide ? sy * 4.0f / 3.0f : sy;
     // a frame's first draw checks everything again
     stale_ = kStaleAll;
     if (sx == sx_ && sy == sy_) return;

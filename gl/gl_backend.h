@@ -17,6 +17,8 @@ struct Picture {
     // the game's picture drawn this many pixels tall, every surface scaled alike (720: 960x720 for 4:3); 0 or the
     // console's height: as the console draws it
     uint32_t height = 0;
+    // the game draws a 16:9 view squeezed into its 640 columns (src/game/wide.cpp): the frame is drawn 4/3 wider
+    bool wide = false;
     // the sides of the 4:3 picture: black, or the picture blurred
     enum class Sides : uint8_t { Black, Blur } sides = Sides::Black;
     // the game's movies (YUY2 frames) and the frame onto the screen upscaled with a sharper filter than bilinear
