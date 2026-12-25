@@ -61,7 +61,11 @@ draws that 4/3 wider (853x480), and:
 - **the sniper rifle's mask** is a quad the size of the view, and the only flat draw with its texture coordinates in `v9`.
   `IsScopeMask` in `gl/gl_backend.cpp` finds it, and its circle keeps its shape.
 
-`WIDE=1` turns it on in the Linux harness.
+On the same Linux computer, 16:9 costs London nothing, and a four-player sabotage match in the Istanbul headquarters, the
+heaviest, 16% more of the render thread and 13% more of the game's, one match of each compared. The GPU also fills a third
+more pixels. None of this was measured on the console.
+
+`WIDE=1` turns it on in the Linux harness, `WIDE` and `NARROW` in a script switch while it runs.
 
 ## Bugs that come from running on several cores
 
