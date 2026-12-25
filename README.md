@@ -14,7 +14,7 @@ No CPU is emulated; the Xbox's system, sound and graphics are rebuilt around tha
 
 <img src="docs/images/london.webp" alt="London, the explosion at the start of the mission, at the game's full 30 frames per second" width="640">
 
-[Status](#status) · [Performance](#performance) · [Build it](#build-it) · [Install](#install-on-the-switch) · [Controls](#controls) · [Settings](#settings) · [Credits](#credits)
+[Status](#status) · [Performance](#performance) · [Build it](#build-it) · [Install](#install-on-the-switch) · [Controls](#controls) · [Playing together](#playing-together) · [Settings](#settings) · [Credits](#credits)
 
 </div>
 
@@ -35,11 +35,12 @@ All pictures are captures from the console, with the port's frame-rate counter o
 | Movies, title, menus, in the disc's seven languages | ✅ checked in French |
 | London, the first mission | ✅ finished and saved on the console |
 | The 17 other missions, bonus ones included | ✅ start and run, played one to a few minutes each on the console |
-| The end of those 17 missions | ❔ not seen yet |
+| The end of those 17 missions | 🟡 results, save and map seen on Linux, the end being called by a test command: none was played to its end |
 | Saves: create, load after a restart | ✅ |
-| Docked mode | ❔ not tried yet |
-| Multiplayer | ❔ not tried yet |
-| Vibration | ❔ written, not checked |
+| Docked mode | ❔ not tried yet. 720p and 1080p pictures seen on Linux |
+| Multiplayer, 2 to 4 players: every map, classic, sabotage, dogfight, tournament | 🟡 played on Linux up to the scores, not on the console yet |
+| American disc | 🟡 seen on Linux up to London, not on the console yet |
+| Vibration, for each player | ❔ the game asks for it, not felt on the console yet. It is off in the game's own options until you turn it on |
 
 Known problems:
 
@@ -80,7 +81,7 @@ You need:
 
 - your **European (PAL)** Xbox disc of 007: From Russia with Love, as a disc image (`.iso`). Its `default.xbe`, the
   game's program, has the SHA-1 `dfb8a4707a4864fcddd80d6e751bfa823da35ca2`; step 2 takes it out of the image and shows
-  it. The American one (`293728918a3b33e59d28356edd5379619ff0bda6`) differs only by its header, and has not been tried;
+  it. The American one (`293728918a3b33e59d28356edd5379619ff0bda6`) differs only by its header; it was only tried on Linux, from the start to London;
 - Docker, on macOS or Linux, with 5 GB of free space besides the disc image, and 4 GB of memory for 8 jobs. It was built
   on an Apple Silicon Mac, in about 20 minutes, and on an x86-64 Linux computer.
 
@@ -151,6 +152,14 @@ Buttons go by name: A on the Switch is A on the Xbox, as the game's own prompts 
 | Start, Back | +, − |
 
 **A** or **+** skips a movie, which the Xbox did not allow.
+
+## Playing together
+
+Two to four players share the screen. Each needs a Pro Controller or a pair of Joy-Con; the console's own Joy-Con count
+as one. Turn the controllers on first, then choose Multiplayer: each player presses **+** to join, and takes a profile
+of their own. A controller that goes off during a game keeps its place: the game pauses and asks for it.
+
+This was written and tested on a computer, and has not been played on a console yet.
 
 ## Settings
 

@@ -36,10 +36,13 @@ limit, bit 7 of `+0x60` teams, and `+0x550` the character of each port's player,
   choice of the characters to the way back to the multiplayer menu (`MatchPorts`, `src/game/match.cpp`), a controller that
   goes off leaves its place empty: the game pauses and asks for that port's controller.
 - **Buttons held together** that belong to the port, ZL + ZR + − and + with −, count on one controller only.
-- **Cost.** Four views draw less than London does, on every map: 700 to 1,130 draws a frame on average, and 1,360 on
-  Piazza San Carlo, the heaviest, with 250,000 vertices against London's 213,000. On the same Linux computer, Piazza San
-  Carlo takes 1.3 times London's render thread and 1.2 times its game thread. From London's 16 ms, that makes an
-  estimate of 21 ms on the console; it was not measured there.
+- **Cost of four views.** 640 to 1,400 draws a frame on average, depending on the map and the game type, against 1,938 in
+  London. The highest 5 seconds were at 2,440 draws, in the Istanbul headquarters, and Piazza San Carlo has the most vertices, up to
+  400,000. On the same Linux computer, the heaviest matches take up to 1.3 times London's render thread and 1.2 times its
+  game thread, averaged over a match. From London's 16 ms on the console, that makes about 21 ms of rendering for the 33
+  available. This is an estimate: no match was measured on the console.
+- **Vibration** is off for every player until they turn it on in the pause menu. The game then asks for it port by port.
+- **Dogfight** only starts on some maps, Piazza San Carlo and the gypsy camp among them; the game says so on the rules' screen.
 - **Test of the rule**, on a computer: `cc -o nx_slots tools/test/nx_slots_test.c && ./nx_slots`.
 
 ## Bugs that come from running on several cores
