@@ -1,0 +1,37 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "007: From Russia with Love",
+  "wikidata": "Q1783005",
+  "system": "Xbox",
+  "type": "recomp",
+  "project": "frwl-nx",
+  "status": "playable",
+  "targets": [
+    "Switch"
+  ],
+  "original": [
+    {
+      "region": "Europe",
+      "sha1": "dfb8a4707a4864fcddd80d6e751bfa823da35ca2"
+    },
+    {
+      "region": "USA",
+      "sha1": "293728918a3b33e59d28356edd5379619ff0bda6"
+    }
+  ],
+  "toolchain": "Xbox XBE Recomp",
+  "approach": "The game's x86 code translated to C++ ahead of time and compiled for the Switch, with the Xbox's system, sound and graphics rebuilt around it",
+  "maintainers": [
+    {
+      "name": "thcolin",
+      "link": "https://github.com/thcolin"
+    }
+  ],
+  "links": [
+    {
+      "label": "007FRWL-XBERecomp, the PC port",
+      "url": "https://github.com/TGP482/007FRWL-XBERecomp"
+    }
+  ],
+  "notes": "SHA-1 values are those of default.xbe, the file the build checks. London played to its end and saved on the console; the 17 other missions start and run. The American disc was only tried on Linux, up to London. Multiplayer was played on Linux, not on the console yet."
+}
